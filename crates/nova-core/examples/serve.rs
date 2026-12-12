@@ -68,6 +68,7 @@ async fn main() {
             .ok()
             .map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
             .unwrap_or_default(),
+        auto_passthrough: true,
     }));
 
     let mut hooks = nova_core::EngineHooks::in_memory(Arc::new(nova_core::breakpoint::Breakpoints::new(Arc::new(

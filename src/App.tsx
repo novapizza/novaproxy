@@ -10,6 +10,7 @@ import {
   type Header,
   type NetworkConditions,
   type TlsScope,
+  type Routing,
   type McpStatus,
   type HelperStatus,
   type UpdateProgress,
@@ -63,6 +64,10 @@ import { launchDecision } from "./onboarding";
 import { Coachmark, OnboardingWizard, type CoachTarget } from "./Walkthrough";
 import { loadPrefs, savePrefs, type Prefs } from "./prefs";
 import { InsightsSection } from "./InsightsSection";
+import { TlsFailuresCard } from "./TlsFailuresCard";
+import { RoutingSettings, upstreamLabel } from "./RoutingSettings";
+import { LaunchCard } from "./LaunchCard";
+import { visibleInterval } from "./visibleInterval";
 import {
   badge as insightBadge,
   filterForInsights,
@@ -193,6 +198,7 @@ export function App() {
   const [bpArmed, setBpArmed] = useState(false);
   const [intercept, setIntercept] = useState<Interception | null>(null);
   const [net, setNet] = useState<NetworkConditions>({ enabled: false, latency_ms: 0, down_kbps: 0 });
+  const [routing, setRouting] = useState<Routing | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   /** What's New, open; `since` is the version that ran before an update. */
@@ -382,13 +388,15 @@ export function App() {
 
     // Event-loop lag: how late a 500 ms tick fires is how long the main thread
     // was busy with something else — the number behind "the app freezes".
+    // Both stop while the window is hidden (see `visibleInterval`); the lag
+    // clock restarts on show, or the hidden gap would read as a freeze.
     let tickAt = performance.now();
-    const lagTimer = window.setInterval(() => {
+    const stopLagTimer = visibleInterval(() => {
       const now = performance.now();
       perf.lagMaxMs = Math.max(perf.lagMaxMs, now - tickAt - 500);
       tickAt = now;
-    }, 500);
-    const perfTimer = window.setInterval(() => {
+    }, 500, { onShow: () => { tickAt = performance.now(); } });
+    const stopPerfTimer = visibleInterval(() => {
       const st = useStore.getState();
       let held = 0;
       for (const id in st.wsMessages) held += st.wsMessages[id].length;
@@ -424,6 +432,7 @@ export function App() {
     api.getRules().then(setRulesState).catch(hydrate("rules"));
     api.getScript().then((s) => { if (s.trim()) setScriptSource(s); }).catch(hydrate("script"));
     api.getNetworkConditions().then(setNet).catch(hydrate("network conditions"));
+    api.getRouting().then(setRouting).catch(hydrate("connection settings"));
     api.setKeepOnTcp(prefs.keepOnTcp).catch(hydrate("HTTP/3 setting"));
     api.mcpStatus().then(setMcp).catch(hydrate("MCP status"));
     // These two together decide the walkthrough, so they are awaited as a pair
@@ -435,8 +444,8 @@ export function App() {
     ]).then(() => setStatusProbed(true));
 
     return () => {
-      clearInterval(lagTimer);
-      clearInterval(perfTimer);
+      stopLagTimer();
+      stopPerfTimer();
       if (timer) clearTimeout(timer);
       if (frame) cancelAnimationFrame(frame);
     };
@@ -558,12 +567,29 @@ export function App() {
     else if (coach === "list" && flows.length > 0) setCoach(null);
   }, [coach, recording, flows.length]);
 
-  // Refresh the captured counter while running.
+  // Refresh the captured counter while running and visible.
   useEffect(() => {
     if (!proxy.running) return;
-    const t = setInterval(() => api.proxyStatus().then((p) => useStore.getState().setProxy(p)), 2000);
-    return () => clearInterval(t);
+    const refresh = () => void api.proxyStatus().then((p) => useStore.getState().setProxy(p));
+    return visibleInterval(refresh, 2000, { onShow: refresh });
   }, [proxy.running]);
+
+  // Cosmetic animations (the pulsing record dot, pending rows) pause while the
+  // window is in the background: a debugging proxy spends most of its time
+  // behind the app being debugged, and a redraw every frame keeps it from
+  // ever looking idle to the OS.
+  useEffect(() => {
+    const root = document.documentElement;
+    const sync = () => root.classList.toggle("app-background", !document.hasFocus());
+    sync();
+    window.addEventListener("blur", sync);
+    window.addEventListener("focus", sync);
+    return () => {
+      window.removeEventListener("blur", sync);
+      window.removeEventListener("focus", sync);
+      root.classList.remove("app-background");
+    };
+  }, []);
 
   // The quit dialog. Shown by the backend's word only: it holds the exit
   // until the OS proxy is back, then quits by itself.
@@ -822,8 +848,8 @@ export function App() {
     // An imported list keeps being watched even while paused, so opening a
     // second session is picked up; the identity check makes an idle tick free.
     if (!recording && !imported) return () => { cancelled = true; };
-    const timer = window.setInterval(() => void tick(), INSIGHT_POLL_MS);
-    return () => { cancelled = true; window.clearInterval(timer); };
+    const stop = visibleInterval(() => void tick(), INSIGHT_POLL_MS, { onShow: () => void tick() });
+    return () => { cancelled = true; stop(); };
   }, [recording, imported, insightsNonce]);
 
   /**
@@ -1093,7 +1119,7 @@ export function App() {
         </span>
         <span className="spacer" />
         <span title="Throughput over the last minute">{throughput}</span>
-        <span>upstream: direct</span>
+        <span title="Where NovaProxy sends traffic (Settings › Network)">{upstreamLabel(routing)}</span>
         <span className={ca?.trusted ? "foot-ok" : "foot-warn"}>CA {ca?.trusted ? "trusted" : "not installed"}</span>
         <span>{proxy.running ? `${proxy.host}:${proxy.port}` : "127.0.0.1:9090"}</span>
       </div>
@@ -1163,7 +1189,7 @@ export function App() {
       {/* settings modal */}
       {settingsOpen && (
         <SettingsModal
-          port={proxy.port ?? 9090} ca={ca}
+          port={proxy.port ?? 9090} proxyRunning={proxy.running} ca={ca}
           net={net} setNet={saveNet}
           mcp={mcp} setMcp={setMcp}
           helper={helper} setHelper={setHelper}
@@ -1171,6 +1197,7 @@ export function App() {
           onCheckUpdates={checkForUpdates} revealUpdates={revealUpdates}
           prefs={prefs} setPrefs={setPrefs}
           showToast={showToast}
+          onRoutingSaved={setRouting}
           onClose={() => setSettingsOpen(false)}
           onWalkthrough={() => { setSettingsOpen(false); setCoach(null); openOnboarding(); }}
         />
@@ -1478,6 +1505,9 @@ function ScriptsSection({
 
 function CertsSection({ ca, showToast }: { ca: CaStatus | null; showToast: ShowToast }) {
   const [busy, setBusy] = useState<string | null>(null);
+  // Bumped when a failure is turned into an exclude entry, so the scope card
+  // shows it.
+  const [scopeVersion, setScopeVersion] = useState(0);
   const setCa = useStore.getState().setCa;
 
   async function run(kind: "install" | "install-all" | "uninstall" | "regen") {
@@ -1548,21 +1578,25 @@ function CertsSection({ ca, showToast }: { ca: CaStatus | null; showToast: ShowT
           )}
         </div>
 
-        <TlsScopeCard showToast={showToast} />
+        <TlsScopeCard showToast={showToast} version={scopeVersion} />
+        <TlsFailuresCard showToast={showToast} onExcluded={() => setScopeVersion((v) => v + 1)} />
       </div>
     </div>
   );
 }
 
-function TlsScopeCard({ showToast }: { showToast: ShowToast }) {
+function TlsScopeCard({ showToast, version }: { showToast: ShowToast; version: number }) {
   const [scope, setScope] = useState<TlsScope | null>(null);
   const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
+    // Reloaded when another card changed the scope; unsaved edits win.
+    if (dirty) return;
     api.getTlsScope()
       .then(setScope)
       .catch((e) => api.logUi("warn", "command", `could not load TLS scope: ${String(e)}`));
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `dirty` only guards a reload
+  }, [version]);
 
   if (!scope) return null;
 
@@ -1596,18 +1630,11 @@ function TlsScopeCard({ showToast }: { showToast: ShowToast }) {
         <span className={`switch sm ${scope.intercept_all ? "on" : ""}`}><span className="knob" /></span>
         <span>{scope.intercept_all ? "Decrypt all HTTPS, except the hosts below" : "Decrypt only the hosts below"}</span>
       </div>
-      {scope.intercept_all ? (
-        <>
-          <div className="sec-label">Tunnel (don't decrypt) — one host glob per line</div>
-          <textarea
-            className="intercept-headers"
-            value={scope.exclude.join("\n")}
-            onChange={(e) => update({ exclude: e.target.value.split("\n") })}
-            placeholder={"*.apple.com\npinned.example.com"}
-            spellCheck={false}
-          />
-        </>
-      ) : (
+      <div className="scope-toggle" onClick={() => update({ auto_passthrough: !scope.auto_passthrough })}>
+        <span className={`switch sm ${scope.auto_passthrough ? "on" : ""}`}><span className="knob" /></span>
+        <span>Tunnel hosts automatically when an app rejects the certificate</span>
+      </div>
+      {!scope.intercept_all && (
         <>
           <div className="sec-label">Decrypt only these — one host glob per line</div>
           <textarea
@@ -1619,6 +1646,16 @@ function TlsScopeCard({ showToast }: { showToast: ShowToast }) {
           />
         </>
       )}
+      <div className="sec-label">
+        {scope.intercept_all ? "Tunnel (don't decrypt) — one host glob per line" : "Never decrypt, even if listed above"}
+      </div>
+      <textarea
+        className="intercept-headers"
+        value={scope.exclude.join("\n")}
+        onChange={(e) => update({ exclude: e.target.value.split("\n") })}
+        placeholder={"*.apple.com\npinned.example.com"}
+        spellCheck={false}
+      />
       {dirty && (
         <div className="cert-actions">
           <div className="btn-primary" onClick={save}>Save scope</div>
@@ -1640,11 +1677,12 @@ const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
 ];
 
 function SettingsModal({
-  port, ca, net, setNet, mcp, setMcp,
+  port, proxyRunning, ca, net, setNet, mcp, setMcp,
   helper, setHelper, update, setUpdate, onCheckUpdates, revealUpdates,
-  prefs, setPrefs, showToast, onClose, onWalkthrough,
+  prefs, setPrefs, showToast, onRoutingSaved, onClose, onWalkthrough,
 }: {
   port: number;
+  proxyRunning: boolean;
   ca: CaStatus | null;
   net: NetworkConditions;
   setNet: (n: NetworkConditions) => void;
@@ -1661,6 +1699,8 @@ function SettingsModal({
   prefs: Prefs;
   setPrefs: (p: Prefs) => void;
   showToast: ShowToast;
+  /** The upstream proxy or bypass list was saved; the status bar shows it. */
+  onRoutingSaved: (r: Routing) => void;
   onClose: () => void;
   /** Re-open the first-run walkthrough; closes Settings on the way. */
   onWalkthrough: () => void;
@@ -1697,6 +1737,8 @@ function SettingsModal({
           )}
 
           {tab === "network" && (<>
+            <RoutingSettings showToast={showToast} onSaved={onRoutingSaved} />
+
             <h3>HTTP/3 (QUIC)</h3>
             <div className="field-group">
               <div
@@ -1783,6 +1825,8 @@ function SettingsModal({
 export HTTPS_PROXY=http://127.0.0.1:${port}
 export NODE_EXTRA_CA_CERTS="${ca?.cert_path ?? "<ca.pem path>"}"`}
             />
+
+            <LaunchCard running={proxyRunning} showToast={showToast} />
           </>)}
           </div>
         </div>

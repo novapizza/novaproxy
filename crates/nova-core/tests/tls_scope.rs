@@ -77,6 +77,7 @@ async fn excluded_host_is_tunneled_without_decryption() {
         intercept_all: true,
         include: Vec::new(),
         exclude: vec!["127.0.0.1".to_string()],
+        auto_passthrough: true,
     }));
 
     let proxy_port = 39_260u16;

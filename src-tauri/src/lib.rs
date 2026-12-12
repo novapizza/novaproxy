@@ -5,7 +5,9 @@
 pub mod analysis;
 pub mod commands;
 pub mod crash;
+pub mod efficiency;
 pub mod export;
+pub mod launch;
 pub mod logbundle;
 pub mod logging;
 pub mod mcp;
@@ -314,6 +316,14 @@ pub fn run() {
                 }
             }
 
+            // Load the persisted upstream proxy and bypass list.
+            if let Ok(text) = std::fs::read_to_string(st.routing_path()) {
+                match serde_json::from_str(&text) {
+                    Ok(routing) => *st.routing.write().unwrap() = routing,
+                    Err(e) => tracing::warn!("ignoring unreadable routing.json: {e}"),
+                }
+            }
+
             // Restore the MCP endpoint if it was enabled when the app last ran.
             if let Ok(text) = std::fs::read_to_string(st.mcp_path()) {
                 if let Ok(saved) = serde_json::from_str::<nova_proto::McpStatus>(&text) {
@@ -384,6 +394,14 @@ pub fn run() {
             commands::set_network_conditions,
             commands::get_tls_scope,
             commands::set_tls_scope,
+            commands::tls_failures,
+            commands::forget_tls_failure,
+            commands::clear_tls_failures,
+            commands::passthrough_host,
+            commands::get_routing,
+            commands::set_routing,
+            launch::launch_app,
+            launch::open_proxied_terminal,
             commands::write_file,
             commands::read_file,
             commands::read_body,
@@ -423,6 +441,21 @@ pub fn run() {
             match &event {
                 tauri::RunEvent::Ready => {
                     tracing::info!(phase = "ready", at_ms = since_boot_ms(), "start-up phase done");
+                    use tauri::Manager;
+                    app.state::<Arc<AppState>>().stream.efficiency.spawn_watcher();
+                }
+                // Minimizing shows up as a resize; hiding (macOS ⌘H) as focus
+                // loss. Either way, ask the window what it is now.
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_),
+                    ..
+                } => {
+                    use tauri::Manager;
+                    if let Some(w) = app.get_webview_window(label) {
+                        let hidden = w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(true);
+                        app.state::<Arc<AppState>>().stream.efficiency.set_hidden(hidden);
+                    }
                 }
                 tauri::RunEvent::ExitRequested { code, api, .. } => {
                     tracing::info!(at_ms = since_boot_ms(), "exit requested");

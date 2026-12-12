@@ -440,10 +440,102 @@ pub fn get_tls_scope(state: State<'_, Arc<AppState>>) -> TlsScope {
 
 #[tauri::command]
 pub fn set_tls_scope(state: State<'_, Arc<AppState>>, scope: TlsScope) -> Result<(), String> {
+    save_tls_scope(&state, scope)
+}
+
+fn save_tls_scope(state: &AppState, scope: TlsScope) -> Result<(), String> {
+    // Hosts now excluded need no attention in the failure list.
+    state.tls_failures.retain_unexcluded(&scope.exclude);
     *state.tls_scope.write().unwrap() = scope.clone();
     let json = serde_json::to_string_pretty(&scope).map_err(|e| e.to_string())?;
     std::fs::write(state.tls_scope_path(), json).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Hosts whose TLS handshake failed through NovaProxy, most recent first.
+#[tauri::command]
+pub fn tls_failures(state: State<'_, Arc<AppState>>) -> Vec<nova_proto::TlsFailure> {
+    state.tls_failures.list()
+}
+
+/// Forget one failure; a learned host is decrypted again from its next
+/// connection.
+#[tauri::command]
+pub fn forget_tls_failure(state: State<'_, Arc<AppState>>, host: String) {
+    state.tls_failures.forget(&host);
+}
+
+#[tauri::command]
+pub fn clear_tls_failures(state: State<'_, Arc<AppState>>) {
+    state.tls_failures.clear();
+}
+
+/// Tunnel `host` without decrypting it from now on, and remember that: added
+/// to the exclude list, which is persisted, unlike a learned host.
+#[tauri::command]
+pub fn passthrough_host(state: State<'_, Arc<AppState>>, host: String) -> Result<TlsScope, String> {
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty() {
+        return Err("no host given".into());
+    }
+    let mut scope = state.tls_scope.read().unwrap().clone();
+    if !scope.exclude.iter().any(|p| nova_core::rules::glob_match(p, &host)) {
+        scope.exclude.push(host);
+    }
+    save_tls_scope(&state, scope.clone())?;
+    Ok(scope)
+}
+
+/* ------------------------------- routing ------------------------------- */
+
+#[tauri::command]
+pub fn get_routing(state: State<'_, Arc<AppState>>) -> nova_proto::Routing {
+    state.routing.read().unwrap().clone()
+}
+
+/// Replace the upstream proxy and bypass list. Takes effect for new
+/// connections; ones already open keep the route they were opened with.
+#[tauri::command]
+pub fn set_routing(state: State<'_, Arc<AppState>>, routing: nova_proto::Routing) -> Result<(), String> {
+    let routing = clean_routing(routing)?;
+    let json = serde_json::to_string_pretty(&routing).map_err(|e| e.to_string())?;
+    crate::state::write_private(&state.routing_path(), &json).map_err(|e| e.to_string())?;
+    *state.routing.write().unwrap() = routing;
+    Ok(())
+}
+
+/// Trim what was typed and refuse an enabled upstream proxy with nowhere to go.
+fn clean_routing(mut routing: nova_proto::Routing) -> Result<nova_proto::Routing, String> {
+    let mut bypass: Vec<String> = Vec::new();
+    for entry in routing.bypass.iter().map(|b| b.trim().to_ascii_lowercase()) {
+        if !entry.is_empty() && !bypass.contains(&entry) {
+            bypass.push(entry);
+        }
+    }
+    routing.bypass = bypass;
+    let up = &mut routing.upstream;
+    up.host = up.host.trim().to_string();
+    // Pasted as `http://proxy:8080`: keep only the host.
+    if let Some(rest) = up.host.strip_prefix("http://") {
+        up.host = rest.trim_end_matches('/').to_string();
+    }
+    if up.host.starts_with("https://") {
+        return Err("HTTPS upstream proxies are not supported; use the proxy's HTTP port".into());
+    }
+    if let Some((host, port)) = up.host.rsplit_once(':').filter(|(h, p)| !h.contains(':') && p.parse::<u16>().is_ok()) {
+        up.port = port.parse().unwrap_or(up.port);
+        up.host = host.to_string();
+    }
+    up.username = up.username.trim().to_string();
+    if up.enabled {
+        if up.host.is_empty() {
+            return Err("Enter the upstream proxy's host".into());
+        }
+        if up.port == 0 {
+            return Err("Enter the upstream proxy's port".into());
+        }
+    }
+    Ok(routing)
 }
 
 /* ----------------------------- breakpoints ----------------------------- */
@@ -1151,6 +1243,9 @@ pub async fn install_ca(state: State<'_, Arc<AppState>>, all_users: Option<bool>
         .and_then(|r| r.map_err(|e| e.to_string()));
     record("cert.install", t, outcome)?;
     crate::usage!("cert.install.scope", scope = scope);
+    // Apps that rejected the old state may accept the new one: what was
+    // learned from them no longer holds.
+    state.tls_failures.clear();
     ca_status_inner(&state)
 }
 
@@ -1189,6 +1284,7 @@ pub async fn uninstall_ca(state: State<'_, Arc<AppState>>) -> Result<CaStatus, S
         .map_err(|e| e.to_string())
         .and_then(|r| r.map_err(|e| e.to_string()));
     record("cert.uninstall", t, outcome)?;
+    state.tls_failures.clear();
     ca_status_inner(&state)
 }
 
@@ -1206,6 +1302,7 @@ pub async fn regenerate_ca(state: State<'_, Arc<AppState>>) -> Result<CaStatus, 
     let t = started();
     let fresh = record("cert.regenerate", t, CaMaterial::load_or_create(&data_dir).map_err(|e| e.to_string()))?;
     *state.ca.lock().unwrap() = Some(fresh);
+    state.tls_failures.clear();
     ca_status_inner(&state)
 }
 
@@ -1287,4 +1384,50 @@ fn ca_status_inner(state: &AppState) -> Result<CaStatus, String> {
         subject: ca.subject(),
         platform: std::env::consts::OS.to_string(),
     })
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+    use nova_proto::{Routing, UpstreamProxy};
+
+    fn upstream(host: &str, port: u16, enabled: bool) -> Routing {
+        Routing {
+            bypass: Vec::new(),
+            upstream: UpstreamProxy {
+                enabled,
+                host: host.into(),
+                port,
+                username: " bob ".into(),
+                password: "pw".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn typed_addresses_are_tidied() {
+        let r = clean_routing(upstream(" http://proxy.corp:3128/ ", 0, true)).unwrap();
+        assert_eq!((r.upstream.host.as_str(), r.upstream.port), ("proxy.corp", 3128));
+        assert_eq!(r.upstream.username, "bob");
+        assert_eq!(r.upstream.password, "pw", "passwords are taken as typed");
+
+        let r = clean_routing(upstream("10.0.0.5", 8080, true)).unwrap();
+        assert_eq!((r.upstream.host.as_str(), r.upstream.port), ("10.0.0.5", 8080));
+    }
+
+    #[test]
+    fn an_enabled_proxy_needs_somewhere_to_go() {
+        assert!(clean_routing(upstream("", 8080, true)).is_err());
+        assert!(clean_routing(upstream("proxy.corp", 0, true)).is_err());
+        assert!(clean_routing(upstream("https://proxy.corp:443", 0, true)).is_err());
+        // Switched off, half-filled settings are kept for later.
+        assert!(clean_routing(upstream("", 0, false)).is_ok());
+    }
+
+    #[test]
+    fn bypass_entries_are_trimmed_lowercased_and_deduplicated() {
+        let mut r = upstream("", 0, false);
+        r.bypass = vec![" *.Corp.Example ".into(), "".into(), "*.corp.example".into(), "localhost".into()];
+        assert_eq!(clean_routing(r).unwrap().bypass, vec!["*.corp.example", "localhost"]);
+    }
 }

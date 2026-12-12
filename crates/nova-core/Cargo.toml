@@ -64,3 +64,7 @@ netstat2 = "0.11"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.189"
 
+[dev-dependencies]
+# TLS clients and an origin server for the end-to-end passthrough tests. Same
+# version hudsucker uses, so nothing new is built.
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging", "tls12"] }

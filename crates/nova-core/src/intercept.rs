@@ -64,11 +64,15 @@ pub struct NovaHandler {
     /// `Arc`: each connection gets its own clone, which is exactly the isolation
     /// FIFO correlation needs.
     pending: VecDeque<String>,
+    /// The app behind the CONNECT this handler is serving, resolved while the
+    /// connection is still open: a failed handshake is reported after the
+    /// client has hung up, when its port no longer leads to a process.
+    connect_process: Option<String>,
 }
 
 impl NovaHandler {
     pub fn new(shared: Arc<Shared>) -> Self {
-        Self { shared, pending: VecDeque::new() }
+        Self { shared, pending: VecDeque::new(), connect_process: None }
     }
 }
 
@@ -79,6 +83,17 @@ impl HttpHandler for NovaHandler {
         // so would desync the request↔response FIFO below.
         if req.method() == hudsucker::hyper::Method::CONNECT {
             return RequestOrResponse::Request(req);
+        }
+
+        // Bypass-list hosts pass through unrecorded and untouched. Nothing is
+        // queued for the response either: `handle_response` then finds no id
+        // and hands the response straight back.
+        {
+            let host = req.uri().host().map(str::to_string).or_else(|| header_value(req.headers(), "host"));
+            let host = host.as_deref().map(without_port).unwrap_or_default();
+            if crate::upstream::is_bypassed(&self.shared.routing.read().unwrap(), host) {
+                return RequestOrResponse::Request(req);
+            }
         }
 
         let seq = self.shared.seq.fetch_add(1, Ordering::Relaxed);
@@ -124,6 +139,11 @@ impl HttpHandler for NovaHandler {
         if let Some(p) = crate::procinfo::global().resolve(&ctx.client_addr.to_string()) {
             flow.pid = Some(p.pid);
             flow.process = Some(p.name);
+        }
+        // A decrypted HTTPS request means its app accepted our certificate:
+        // the evidence automatic passthrough needs (see `passthrough`).
+        if flow.scheme == "https" {
+            self.shared.tls_failures.record_success(flow.process.as_deref().or(self.connect_process.as_deref()));
         }
 
         match outcome {
@@ -373,8 +393,14 @@ impl HttpHandler for NovaHandler {
         let Some(host) = req.uri().host().map(|h| h.to_string()) else {
             return true;
         };
+        // Bypass-list hosts: tunneled, and not even listed.
+        if crate::upstream::is_bypassed(&self.shared.routing.read().unwrap(), &host) {
+            return false;
+        }
         let scope = self.shared.tls_scope.read().unwrap().clone();
-        if should_intercept_host(&scope, &host) {
+        let learned = scope.auto_passthrough && self.shared.tls_failures.is_learned(&host);
+        if should_intercept_host(&scope, &host) && !learned {
+            self.connect_process = crate::procinfo::global().resolve(&ctx.client_addr.to_string()).map(|p| p.name);
             return true;
         }
 
@@ -403,6 +429,40 @@ impl HttpHandler for NovaHandler {
         }
         self.shared.insert(flow);
         false
+    }
+
+    /// The client gave up on the handshake for a host we were decrypting.
+    /// Recorded, and when it looks like pinning the host is tunneled from the
+    /// next connection on (see `passthrough`).
+    async fn handle_tls_error(
+        &mut self,
+        _ctx: &HttpContext,
+        authority: &hudsucker::hyper::http::uri::Authority,
+        err: &std::io::Error,
+    ) {
+        let learn = self.shared.tls_scope.read().unwrap().auto_passthrough;
+        self.shared.tls_failures.record_failure(
+            authority.host(),
+            authority.port_u16().unwrap_or(443),
+            self.connect_process.as_deref(),
+            err,
+            learn,
+        );
+    }
+
+    /// Connections behind tunnels and relayed WebSockets follow the same route
+    /// as everything else: through the upstream proxy unless the host is
+    /// loopback or bypassed.
+    async fn connect_tunnel(
+        &mut self,
+        _ctx: &HttpContext,
+        authority: &hudsucker::hyper::http::uri::Authority,
+    ) -> std::io::Result<tokio::net::TcpStream> {
+        let proxy = crate::upstream::proxy_for(&self.shared.routing.read().unwrap(), authority.host()).cloned();
+        match proxy {
+            Some(proxy) => crate::upstream::connect_via(&proxy, authority.as_str()).await,
+            None => tokio::net::TcpStream::connect(authority.as_str()).await,
+        }
     }
 
     async fn handle_error(
@@ -461,6 +521,21 @@ fn upstream_error_is_news(host: &str) -> bool {
             seen.insert(host.to_string(), now);
             true
         }
+    }
+}
+
+/// A `Host` header value without its port: `example.com:8080` → `example.com`,
+/// `[::1]:8080` → `[::1]`. A bare IPv6 literal is left whole.
+fn without_port(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port))
+            if !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && (!name.contains(':') || name.ends_with(']')) =>
+        {
+            name
+        }
+        _ => host,
     }
 }
 
@@ -930,6 +1005,15 @@ mod tests {
             b = b.header("host", h);
         }
         b.body(()).unwrap().into_parts().0
+    }
+
+    #[test]
+    fn host_headers_lose_their_port_but_ipv6_literals_stay_whole() {
+        assert_eq!(without_port("example.com:8080"), "example.com");
+        assert_eq!(without_port("example.com"), "example.com");
+        assert_eq!(without_port("[::1]:8080"), "[::1]");
+        assert_eq!(without_port("[::1]"), "[::1]");
+        assert_eq!(without_port("::1"), "::1");
     }
 
     #[test]

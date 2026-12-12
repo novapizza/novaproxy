@@ -90,6 +90,10 @@ pub struct Shared {
     pub internal_port: Arc<std::sync::atomic::AtomicU16>,
     /// Strip HTTP/3 advertisements from `Alt-Svc` (see [`crate::EngineHooks`]).
     pub keep_on_tcp: Arc<std::sync::atomic::AtomicBool>,
+    /// Failed client handshakes and learned passthrough hosts.
+    pub tls_failures: Arc<crate::passthrough::TlsFailures>,
+    /// Upstream proxy and bypass list.
+    pub routing: Arc<RwLock<nova_proto::Routing>>,
 }
 
 impl Shared {
@@ -109,6 +113,8 @@ impl Shared {
             tls_scope: hooks.tls_scope,
             internal_port: hooks.internal_port,
             keep_on_tcp: hooks.keep_on_tcp,
+            tls_failures: hooks.tls_failures,
+            routing: hooks.routing,
         }
     }
 

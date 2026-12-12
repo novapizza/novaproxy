@@ -283,12 +283,17 @@ where
 }
 
 /// Build the client connector hudsucker will use, instrumented end to end:
-/// `Timed(HTTPS handshake → Timed(TCP connect → TimedResolver(DNS)))`.
+/// `Timed(HTTPS handshake → Routed(Timed(TCP connect → TimedResolver(DNS))))`.
+///
+/// Through an upstream proxy (see `upstream::RoutedConnector`), DNS and TCP
+/// are the lookup of and connection to the proxy, and TCP also holds the
+/// proxy's answer to CONNECT: the same split a browser's timing shows.
 ///
 /// Returns the connector; measurements land in `log`.
 pub fn instrumented_connector(
     tls_config: Arc<hudsucker::rustls::ClientConfig>,
     log: Arc<ConnectLog>,
+    routing: Arc<std::sync::RwLock<nova_proto::Routing>>,
 ) -> impl hudsucker::hyper_util::client::legacy::connect::Connect + Clone + Send + Sync + 'static {
     use hudsucker::hyper_util::client::legacy::connect::dns::GaiResolver;
     use hudsucker::hyper_util::client::legacy::connect::HttpConnector;
@@ -298,6 +303,7 @@ pub fn instrumented_connector(
     // `https://` URIs.
     http.enforce_http(false);
     let http = Timed { inner: http, log: log.clone(), layer: Layer::Tcp };
+    let http = crate::upstream::RoutedConnector::new(http, routing);
 
     // HTTP/2 and HTTP/1.1 upstream: ALPN offers both and the server picks.
     // The forwarding client speaks h2 (nova-core enables hyper-util's

@@ -62,7 +62,7 @@ libc = "0.2.189"
 # The crash marker is written from inside an exception filter, where only
 # non-allocating Win32 calls are safe (see `crash.rs`).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_IO"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_IO", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # The MCP e2e test speaks JSON-RPC to the endpoint over HTTP.
