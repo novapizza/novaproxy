@@ -2667,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "nova-core"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2702,7 +2702,7 @@ dependencies = [
 
 [[package]]
 name = "nova-helper"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "nova-os",
@@ -2712,7 +2712,7 @@ dependencies = [
 
 [[package]]
 name = "nova-os"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -2724,7 +2724,7 @@ dependencies = [
 
 [[package]]
 name = "nova-proto"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "serde",
  "ts-rs",
@@ -2732,7 +2732,7 @@ dependencies = [
 
 [[package]]
 name = "novaproxy"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
