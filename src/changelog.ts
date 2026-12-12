@@ -19,6 +19,20 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "0.10.0",
+    date: "2026-12-12",
+    added: [
+      "Apps that pin their certificate keep working: when one rejects NovaProxy's certificate, its host is tunneled automatically. Certificate › Connection failures lists every such host, with Always tunnel and Decrypt again.",
+      "Upstream proxy (Settings › Network): forward through a corporate proxy, with a username and password if it needs one.",
+      "Bypass list (Settings › Network): hosts NovaProxy never decrypts or records, which connect directly.",
+      "Launch through NovaProxy (Settings › Getting started): open a terminal, or start an app, already set up to go through NovaProxy and trust its certificate. Captures Node tools, Electron apps' background processes and local MCP servers.",
+    ],
+    improved: [
+      "Uses less power in the background, and on Windows switches to efficiency mode while minimized with no traffic.",
+      "Hosts on the tunnel list are also tunneled in \"Decrypt only the hosts below\" mode.",
+    ],
+  },
+  {
     version: "0.9.1",
     date: "2026-11-27",
     added: [
