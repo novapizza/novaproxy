@@ -306,22 +306,6 @@ impl HttpHandler for NovaHandler {
                 }
 
                 self.pending.push_back(id.clone());
-                // Plain HTTP through an upstream proxy carries its credentials
-                // on the request itself (HTTPS sends them on CONNECT). Added
-                // after the flow was recorded, so they never show in it.
-                if parts.uri.scheme_str() == Some("http") {
-                    let routing = self.shared.routing.read().unwrap();
-                    if let Some(auth) = parts
-                        .uri
-                        .host()
-                        .and_then(|h| crate::upstream::proxy_for(&routing, h))
-                        .and_then(crate::upstream::proxy_authorization)
-                    {
-                        if let Ok(v) = HeaderValue::from_str(&auth) {
-                            parts.headers.insert(hudsucker::hyper::header::PROXY_AUTHORIZATION, v);
-                        }
-                    }
-                }
                 let teed = tee(body, self.shared.clone(), id, Side::Request, media_type, content_encoding);
                 RequestOrResponse::Request(Request::from_parts(parts, teed))
             }

@@ -280,10 +280,10 @@ struct Seen {
     heads: Vec<String>,
 }
 
-/// A minimal upstream HTTP proxy. `CONNECT origin.test:<port>` is tunneled to
-/// `127.0.0.1:<port>` (so only this proxy can resolve `origin.test`); any other
-/// request is answered `200 upstream` by the proxy itself. Every request head
-/// is recorded, and requests without `Proxy-Authorization` get a 407.
+/// A minimal upstream HTTP proxy. `CONNECT <any host>:<port>` is tunneled to
+/// `127.0.0.1:<port>` (so only this proxy can resolve the test hosts); any
+/// other request is answered `200 upstream` by the proxy itself. Every request
+/// head is recorded, and requests without `Proxy-Authorization` get a 407.
 async fn spawn_upstream_proxy() -> (u16, Arc<Mutex<Seen>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -339,22 +339,26 @@ async fn everything_but_loopback_goes_through_the_upstream_proxy() {
     hooks.tls_scope.write().unwrap().exclude = vec!["origin.test".into()];
     let (handle, proxy, sink) = start(&ca, hooks).await;
 
-    // 1. Plain HTTP: sent to the upstream proxy in absolute form, with its
-    //    credentials, which do not appear in the captured flow.
+    // 1. Plain HTTP: tunneled through the upstream proxy too, so its
+    //    credentials only ever go to the proxy, on CONNECT, and never on a
+    //    request that a pooled direct connection could carry to the origin.
     let mut sock = TcpStream::connect(("127.0.0.1", proxy)).await.unwrap();
-    sock.write_all(b"GET http://api.corp.test/v1 HTTP/1.1\r\nHost: api.corp.test\r\n\r\n").await.unwrap();
+    let req =
+        format!("GET http://api.corp.test:{http_origin}/v1 HTTP/1.1\r\nHost: api.corp.test:{http_origin}\r\n\r\n");
+    sock.write_all(req.as_bytes()).await.unwrap();
     let head = read_head(&mut sock).await;
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-    let mut body = [0u8; 8];
+    let mut body = [0u8; 6];
     sock.read_exact(&mut body).await.unwrap();
-    assert_eq!(&body, b"upstream");
+    assert_eq!(&body, b"direct", "reached the origin through the tunnel");
     {
         let seen = seen.lock().unwrap();
         let got = seen.heads.iter().find(|h| h.contains("api.corp.test")).expect("upstream saw the request");
-        assert!(got.starts_with("GET http://api.corp.test/v1 HTTP/1.1"), "absolute form: {got}");
+        assert!(got.starts_with(&format!("CONNECT api.corp.test:{http_origin} HTTP/1.1")), "{got}");
+        assert!(!seen.heads.iter().any(|h| h.starts_with("GET ")), "no request is sent to the proxy in the clear");
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let flow = sink.flows().into_iter().find(|f| f.host == "api.corp.test").expect("flow recorded");
+    let flow = sink.flows().into_iter().find(|f| f.host.starts_with("api.corp.test")).expect("flow recorded");
     assert!(!flow.request_headers.iter().any(|h| h.name.eq_ignore_ascii_case("proxy-authorization")));
 
     // 2. A tunnel (undecrypted host): opened with CONNECT through the upstream

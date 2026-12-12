@@ -67,8 +67,8 @@ export function RoutingSettings({ showToast, onSaved }: { showToast: ShowToast; 
       </div>
       <p>
         On a network that only reaches the internet through a proxy (a corporate proxy, say), NovaProxy
-        has to forward through it too. HTTPS and tunnels go through it with <code>CONNECT</code>, plain
-        HTTP as proxy requests. Local addresses and the bypass list below always connect directly.
+        has to forward through it too. Everything goes through it as a <code>CONNECT</code> tunnel,
+        plain HTTP included, so the proxy must allow that. Local addresses and the bypass list below always connect directly.
         Only Basic authentication is supported.
       </p>
       <div className="net-grid">

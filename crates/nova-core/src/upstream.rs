@@ -2,9 +2,13 @@
 //! they trust, which route they take, and how their failures are described.
 //!
 //! **Routing.** A connection goes direct, or through the user's upstream HTTP
-//! proxy (a corporate proxy, say) when one is configured: HTTPS and tunnels
-//! with CONNECT, plain HTTP as absolute-form requests. Loopback and bypass-list
-//! hosts always go direct. Only Basic authentication is supported; NTLM and
+//! proxy (a corporate proxy, say) when one is configured, always as a CONNECT
+//! tunnel, plain HTTP included. The proxy's credentials then travel only on
+//! the CONNECT to the proxy, decided when the connection is opened: sending
+//! plain HTTP as absolute-form requests needs the credentials on each request,
+//! and a request can be handed a pooled connection that goes straight to the
+//! origin, which would then receive them. Loopback and bypass-list hosts
+//! always go direct. Only Basic authentication is supported; NTLM and
 //! Kerberos proxies, PAC files and HTTPS-to-the-proxy are not.
 //!
 //! Trust is Mozilla's root set **plus** the operating system's store. The
@@ -23,9 +27,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use anyhow::Result;
-use hudsucker::hyper;
 use hudsucker::hyper::Uri;
-use hudsucker::hyper_util::client::legacy::connect::{Connected, Connection};
 use hudsucker::hyper_util::rt::TokioIo;
 use hudsucker::rustls::crypto::aws_lc_rs;
 use hudsucker::rustls::pki_types::CertificateDer;
@@ -242,59 +244,9 @@ fn check_connect_response(head: &[u8], target: &str) -> io::Result<()> {
     }
 }
 
-/// The stream the forwarding client gets: a plain TCP connection, marked as a
-/// proxy connection when plain HTTP is sent through the upstream proxy, so
-/// hyper writes absolute-form request targets (`GET http://host/path`).
-pub struct UpstreamStream {
-    io: TokioIo<TcpStream>,
-    proxied_http: bool,
-}
-
-impl Connection for UpstreamStream {
-    fn connected(&self) -> Connected {
-        self.io.connected().proxy(self.proxied_http)
-    }
-}
-
-impl hyper::rt::Read for UpstreamStream {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: hyper::rt::ReadBufCursor<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.io).poll_read(cx, buf)
-    }
-}
-
-impl hyper::rt::Write for UpstreamStream {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.io).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.io).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.io).poll_shutdown(cx)
-    }
-
-    fn is_write_vectored(&self) -> bool {
-        self.io.is_write_vectored()
-    }
-
-    fn poll_write_vectored(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bufs: &[io::IoSlice<'_>],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
-    }
-}
-
 /// The TCP layer of the forwarding client's connector, routed: a direct
-/// connection, or one to the upstream proxy (tunneled with CONNECT for HTTPS,
-/// plain for HTTP). Sits under the TLS layer, so TLS to the origin runs inside
+/// connection, or a CONNECT tunnel through the upstream proxy. Sits under the
+/// TLS layer, so TLS to the origin runs inside
 /// the tunnel, and reads [`Routing`] on every connect, so edits apply to the
 /// next new connection without a restart.
 #[derive(Clone)]
@@ -317,9 +269,9 @@ where
     C::Future: Send + 'static,
     C::Error: Into<BoxError>,
 {
-    type Response = UpstreamStream;
+    type Response = TokioIo<TcpStream>;
     type Error = BoxError;
-    type Future = Pin<Box<dyn Future<Output = Result<UpstreamStream, BoxError>> + Send>>;
+    type Future = Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, BoxError>> + Send>>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         self.inner.poll_ready(cx).map_err(Into::into)
@@ -331,22 +283,17 @@ where
         let proxy = proxy_for(&self.routing.read().unwrap(), &host).cloned();
         Box::pin(async move {
             let Some(proxy) = proxy else {
-                let io = inner.call(uri).await.map_err(Into::into)?;
-                return Ok(UpstreamStream { io, proxied_http: false });
+                return inner.call(uri).await.map_err(Into::into);
             };
-            let https = uri.scheme_str() != Some("http");
+            let default_port = if uri.scheme_str() == Some("http") { 80 } else { 443 };
             let proxy_uri: Uri = format!("http://{}:{}", proxy.host.trim(), proxy.port)
                 .parse()
                 .map_err(|e| format!("upstream proxy address is not valid: {e}"))?;
             let io = inner.call(proxy_uri).await.map_err(Into::into)?;
-            if !https {
-                return Ok(UpstreamStream { io, proxied_http: true });
-            }
-            let port = uri.port_u16().unwrap_or(443);
-            let target = format!("{}:{port}", host_for_authority(&host));
+            let target = format!("{}:{}", host_for_authority(&host), uri.port_u16().unwrap_or(default_port));
             let mut tcp = io.into_inner();
             open_tunnel(&mut tcp, &proxy, &target).await?;
-            Ok(UpstreamStream { io: TokioIo::new(tcp), proxied_http: false })
+            Ok(TokioIo::new(tcp))
         })
     }
 }

@@ -26,7 +26,8 @@ notes and plans are in [notes/](./notes/).
   certificate elsewhere count, so an app that does not trust it at all never
   switches off decryption for everything it touches.
 - **Upstream proxy** (Settings › Network): forward through a corporate HTTP
-  proxy, with Basic authentication. NTLM/Kerberos and PAC files are not
+  proxy, with Basic authentication (everything, plain HTTP included, goes
+  through it as a CONNECT tunnel). NTLM/Kerberos and PAC files are not
   supported. A **bypass list** names hosts NovaProxy never intercepts or
   records, which also go direct.
 - **Launch through NovaProxy** (Settings › Getting started): start an app, or
