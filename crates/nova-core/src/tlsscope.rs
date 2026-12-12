@@ -11,13 +11,15 @@ use crate::rules::glob_match;
 /// * `intercept_all`: decrypt unless `host` matches an `exclude` glob.
 /// * otherwise: decrypt only if `host` matches an `include` glob.
 ///
+/// An `exclude` match wins in both modes, so "add to passthrough" works
+/// whichever mode is on (`include *.corp.example`, `exclude sso.corp.example`).
+///
 /// Globs are matched against the bare host (no port), e.g. `*.apple.com`.
 pub fn should_intercept_host(scope: &TlsScope, host: &str) -> bool {
-    if scope.intercept_all {
-        !scope.exclude.iter().any(|p| glob_match(p, host))
-    } else {
-        scope.include.iter().any(|p| glob_match(p, host))
+    if scope.exclude.iter().any(|p| glob_match(p, host)) {
+        return false;
     }
+    scope.intercept_all || scope.include.iter().any(|p| glob_match(p, host))
 }
 
 #[cfg(test)]
@@ -29,6 +31,7 @@ mod tests {
             intercept_all,
             include: include.iter().map(|s| s.to_string()).collect(),
             exclude: exclude.iter().map(|s| s.to_string()).collect(),
+            auto_passthrough: true,
         }
     }
 
@@ -53,6 +56,13 @@ mod tests {
         assert!(should_intercept_host(&s, "api.example.com"));
         assert!(should_intercept_host(&s, "staging.mysite.dev"));
         assert!(!should_intercept_host(&s, "google.com"), "not on the list → tunnel");
+    }
+
+    #[test]
+    fn exclude_wins_in_allowlist_mode_too() {
+        let s = scope(false, &["*.corp.example"], &["sso.corp.example"]);
+        assert!(should_intercept_host(&s, "api.corp.example"));
+        assert!(!should_intercept_host(&s, "sso.corp.example"));
     }
 
     #[test]

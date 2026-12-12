@@ -1,5 +1,8 @@
 [workspace]
 members = ["src-tauri", "crates/nova-core", "crates/nova-helper", "crates/nova-os", "crates/nova-proto"]
+# Vendored third-party crates are built as dependencies, not workspace members:
+# no clippy, fmt or tests of ours run over them.
+exclude = ["vendor"]
 resolver = "2"
 
 [workspace.package]
@@ -22,3 +25,10 @@ tracing-appender = "0.2"
 [profile.dev]
 # hudsucker/rustls/aws-lc are heavy; a little optimization keeps dev usable.
 opt-level = 1
+
+# hudsucker 0.24.1 with two hooks NovaProxy needs and upstream does not have:
+# a report when a client aborts the TLS handshake (automatic passthrough), and
+# opening tunnel/WebSocket connections through the handler (upstream proxy).
+# See vendor/hudsucker/NOVAPROXY.md.
+[patch.crates-io]
+hudsucker = { path = "vendor/hudsucker" }

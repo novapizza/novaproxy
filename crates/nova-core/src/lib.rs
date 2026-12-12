@@ -11,6 +11,7 @@ pub mod flowstore;
 pub mod insights;
 pub mod intercept;
 pub mod mcp;
+pub mod passthrough;
 pub mod procinfo;
 pub mod redact;
 pub mod rules;
@@ -36,7 +37,7 @@ use hudsucker::hyper_util::rt::{TokioExecutor, TokioTimer};
 use hudsucker::hyper_util::server::conn::auto::Builder as ServerBuilder;
 use hudsucker::rustls::crypto::aws_lc_rs;
 use hudsucker::Proxy;
-use nova_proto::{NetworkConditions, Rule, TlsScope};
+use nova_proto::{NetworkConditions, Routing, Rule, TlsScope};
 use tokio::sync::oneshot;
 
 pub use flow::{FlowSink, NoopWsSink, Shared, WsSink};
@@ -46,6 +47,7 @@ use crate::breakpoint::Breakpoints;
 use crate::ca::CaMaterial;
 use crate::flowstore::FlowStore;
 use crate::intercept::{NovaHandler, NovaWsHandler};
+use crate::passthrough::TlsFailures;
 use crate::scripting::ScriptEngine;
 use crate::timing::ConnectLog;
 
@@ -77,6 +79,12 @@ pub struct EngineHooks {
     /// learns a host speaks HTTP/3 can connect to it directly later and drop
     /// out of the capture. On by default.
     pub keep_on_tcp: Arc<std::sync::atomic::AtomicBool>,
+    /// Failed client handshakes and the hosts learned as passthrough from
+    /// them (see `passthrough`). Owned by the app so the list outlives a
+    /// proxy restart and the UI can read and clear it.
+    pub tls_failures: Arc<TlsFailures>,
+    /// Upstream proxy and bypass list, read on every new connection.
+    pub routing: Arc<RwLock<Routing>>,
 }
 
 impl EngineHooks {
@@ -95,6 +103,8 @@ impl EngineHooks {
             connects: Arc::new(ConnectLog::default()),
             internal_port: Arc::new(AtomicU16::new(0)),
             keep_on_tcp: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            tls_failures: Arc::new(TlsFailures::new()),
+            routing: Arc::new(RwLock::new(Routing::default())),
         }
     }
 }
@@ -175,6 +185,7 @@ pub fn start(
 
     let authority = ca.authority()?;
     let connects = hooks.connects.clone();
+    let routing = hooks.routing.clone();
     let shared = Arc::new(Shared::new(sink, ws_sink, hooks));
     let handler = NovaHandler::new(shared.clone());
     let ws_handler = NovaWsHandler::new(shared.clone());
@@ -185,7 +196,7 @@ pub fn start(
     // config is handed to the WebSocket connector, which `with_rustls_connector`
     // would otherwise have configured for us.
     let tls_config = upstream::client_tls_config(ca)?;
-    let connector = timing::instrumented_connector(tls_config.clone(), connects);
+    let connector = timing::instrumented_connector(tls_config.clone(), connects, routing);
 
     // Idle connections are closed on both sides rather than held until the
     // peer gives up: each one is a file descriptor, and with the system proxy

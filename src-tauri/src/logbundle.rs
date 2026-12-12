@@ -175,6 +175,8 @@ pub fn debug_information(state: &AppState, stamp: &str) -> String {
     let rules = state.rules.read().unwrap();
     let scope = state.tls_scope.read().unwrap();
     let net = *state.net.read().unwrap();
+    let routing = state.routing.read().unwrap();
+    let failures = state.tls_failures.list();
 
     let info = json!({
         "collected_at": stamp,
@@ -221,6 +223,15 @@ pub fn debug_information(state: &AppState, stamp: &str) -> String {
             // Counts only. These lists are hostnames.
             "include": scope.include.len(),
             "exclude": scope.exclude.len(),
+            "auto_passthrough": scope.auto_passthrough,
+            "handshake_failures": failures.len(),
+            "learned_passthrough": failures.iter().filter(|f| f.passthrough).count(),
+        },
+        "routing": {
+            // Never the proxy's address or credentials.
+            "upstream_proxy": routing.upstream.enabled,
+            "upstream_auth": !routing.upstream.username.is_empty(),
+            "bypass": routing.bypass.len(),
         },
         "network_conditions": {
             "enabled": net.enabled,

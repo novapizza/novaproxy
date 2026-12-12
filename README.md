@@ -20,7 +20,19 @@ notes and plans are in [notes/](./notes/).
 - HTTP/2 to servers, negotiated by ALPN; apps can talk HTTP/1.1 to the proxy
   either way. The Protocol column shows what was spoken with the server.
 - **SSL proxying scope**: decrypt all hosts, or tunnel some untouched (pinned
-  apps, mTLS).
+  apps, mTLS). When an app rejects NovaProxy's certificate, its host is
+  tunneled automatically from the next connection, and listed under
+  Certificate › Connection failures. Only apps that have accepted the
+  certificate elsewhere count, so an app that does not trust it at all never
+  switches off decryption for everything it touches.
+- **Upstream proxy** (Settings › Network): forward through a corporate HTTP
+  proxy, with Basic authentication. NTLM/Kerberos and PAC files are not
+  supported. A **bypass list** names hosts NovaProxy never intercepts or
+  records, which also go direct.
+- **Launch through NovaProxy** (Settings › Getting started): start an app, or
+  a terminal, with the proxy variables and `NODE_EXTRA_CA_CERTS` set, for what
+  ignores the system proxy: Node tools, Electron main processes, local MCP
+  servers.
 - **System proxy** on macOS and Windows, with a snapshot of the previous
   settings that is restored on disable, on quit, and after a crash.
 - **Keep apps on TCP**: HTTP/3 advertisements (`Alt-Svc: h3`) are taken out of
@@ -83,11 +95,15 @@ crates/nova-proto   shared serde types → src/bindings/*.ts (ts-rs)
 crates/nova-core    the engine: intercept.rs (capture, tee, WebSocket),
                     insights.rs, redact.rs, timing.rs, bodystore.rs,
                     flowstore.rs, wsstore.rs, rules.rs, scripting.rs, ca.rs,
-                    trust.rs, upstream.rs
+                    trust.rs, upstream.rs (trust, upstream proxy, bypass),
+                    passthrough.rs (automatic TLS passthrough)
 crates/nova-os      OS surfaces: system proxy, trust store, helper IPC, app icons
 crates/nova-helper  the macOS privileged helper (system proxy, trust)
 src-tauri           the app: state.rs (stream to the UI), commands.rs, mcp.rs,
-                    analysis.rs (MCP summary/diff/explain), export.rs, menu.rs
+                    analysis.rs (MCP summary/diff/explain), export.rs, menu.rs,
+                    launch.rs, efficiency.rs (Windows efficiency mode)
+vendor/hudsucker    hudsucker 0.24.1 with two hooks NovaProxy needs; see its
+                    NOVAPROXY.md
 src/                React frontend
   flows/            scope tree, filter bar, table, columns
   inspector/        request and response panes and their panels

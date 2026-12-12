@@ -132,15 +132,88 @@ pub struct TlsScope {
     pub intercept_all: bool,
     /// Host globs to decrypt (used when `intercept_all` is false).
     pub include: Vec<String>,
-    /// Host globs to tunnel without decrypting (used when `intercept_all`).
+    /// Host globs to tunnel without decrypting. Wins over `include`, so it
+    /// applies in both modes.
     pub exclude: Vec<String>,
+    /// Tunnel a host without decrypting once an app has rejected NovaProxy's
+    /// certificate for it (certificate pinning, mutual TLS). Learned hosts last
+    /// until the app quits or the list is cleared; see [`TlsFailure`].
+    #[serde(default = "default_true")]
+    pub auto_passthrough: bool,
 }
 
 impl Default for TlsScope {
     /// Decrypt everything, exclude nothing — the least-surprising default.
     fn default() -> Self {
-        Self { intercept_all: true, include: Vec::new(), exclude: Vec::new() }
+        Self { intercept_all: true, include: Vec::new(), exclude: Vec::new(), auto_passthrough: true }
     }
+}
+
+/// How a client ended a TLS handshake NovaProxy was intercepting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/bindings/")]
+#[serde(rename_all = "snake_case")]
+pub enum TlsFailureKind {
+    /// The client sent a certificate alert: it does not accept the certificate
+    /// NovaProxy minted (pinning, or it does not trust NovaProxy's root).
+    CertRejected,
+    /// The client closed the connection during the handshake without saying
+    /// why. Some pinned apps do this instead of sending an alert.
+    Closed,
+    /// Anything else (no shared protocol version or cipher, a malformed hello).
+    Other,
+}
+
+/// A host whose TLS handshake through NovaProxy failed, with what was done
+/// about it. One entry per host; repeats raise `count`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/bindings/")]
+pub struct TlsFailure {
+    pub host: String,
+    pub port: u16,
+    /// The app that made the last failed attempt, when it could be identified.
+    pub process: Option<String>,
+    pub kind: TlsFailureKind,
+    /// The error as the TLS library reported it, for the curious.
+    pub reason: String,
+    pub count: u32,
+    pub first_at: f64,
+    pub last_at: f64,
+    /// NovaProxy now tunnels this host without decrypting it.
+    pub passthrough: bool,
+    /// The app has never completed a handshake with NovaProxy's certificate,
+    /// on any host. Then the failure more likely means the app does not trust
+    /// the certificate than that it pins this host, so it is not switched to
+    /// passthrough on its own.
+    pub app_untrusting: bool,
+}
+
+/// Where NovaProxy's own outgoing connections go, and which hosts it leaves
+/// alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/bindings/")]
+pub struct Routing {
+    /// Host globs NovaProxy never intercepts: not decrypted, not recorded, and
+    /// connected to directly rather than through the upstream proxy.
+    #[serde(default)]
+    pub bypass: Vec<String>,
+    #[serde(default)]
+    pub upstream: UpstreamProxy,
+}
+
+/// An HTTP proxy NovaProxy forwards through, such as a corporate proxy.
+/// Loopback destinations and `Routing::bypass` hosts always go direct.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/bindings/")]
+pub struct UpstreamProxy {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    /// Basic authentication; empty means none.
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
 }
 
 /// A request held at a breakpoint, streamed to the UI so it can be edited and

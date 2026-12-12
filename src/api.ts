@@ -12,6 +12,8 @@ import type { NetworkConditions } from "./bindings/NetworkConditions";
 import type { BodyPreview } from "./bindings/BodyPreview";
 import type { WsMessage } from "./bindings/WsMessage";
 import type { TlsScope } from "./bindings/TlsScope";
+import type { TlsFailure } from "./bindings/TlsFailure";
+import type { Routing } from "./bindings/Routing";
 import type { McpStatus } from "./bindings/McpStatus";
 import type { HelperStatus } from "./bindings/HelperStatus";
 import type { StreamBatch } from "./streamQueue";
@@ -85,6 +87,23 @@ export const api = {
 
   getTlsScope: () => invoke<TlsScope>("get_tls_scope"),
   setTlsScope: (scope: TlsScope) => invoke<void>("set_tls_scope", { scope }),
+  /** Hosts whose TLS handshake failed through NovaProxy, most recent first. */
+  tlsFailures: () => invoke<TlsFailure[]>("tls_failures"),
+  /** Forget one failure; a learned host is decrypted again. */
+  forgetTlsFailure: (host: string) => invoke<void>("forget_tls_failure", { host }),
+  clearTlsFailures: () => invoke<void>("clear_tls_failures"),
+  /** Add `host` to the exclude list (persisted); returns the new scope. */
+  passthroughHost: (host: string) => invoke<TlsScope>("passthrough_host", { host }),
+
+  /** Upstream proxy and bypass list. */
+  getRouting: () => invoke<Routing>("get_routing"),
+  setRouting: (routing: Routing) => invoke<void>("set_routing", { routing }),
+
+  /** Start a program with the proxy and CA environment set; returns its pid. */
+  launchApp: (program: string, args: string[], chromium: boolean) =>
+    invoke<number>("launch_app", { program, args, chromium }),
+  /** Open a terminal window whose shell routes through NovaProxy. */
+  openProxiedTerminal: () => invoke<void>("open_proxied_terminal"),
 
   /**
    * Fetch a body the list is not holding: from the on-disk body store when the
@@ -358,6 +377,8 @@ export type {
   NetworkConditions,
   WsMessage,
   TlsScope,
+  TlsFailure,
+  Routing,
   McpStatus,
   HelperStatus,
   UpdateStatus,

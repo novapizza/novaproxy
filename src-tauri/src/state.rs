@@ -85,6 +85,12 @@ pub struct UiStream {
     state: Mutex<StreamState>,
     /// Set once the flush thread is running; a reload rebinds, it does not respawn.
     flusher: AtomicBool,
+    /// Wakes the flush thread when something is queued. It sleeps otherwise:
+    /// a thread ticking ten times a second with nothing to send kept the
+    /// process from ever looking idle to the OS (see `efficiency`).
+    wake: std::sync::Condvar,
+    /// Efficiency mode, told about every flow so traffic ends it at once.
+    pub efficiency: Arc<crate::efficiency::Efficiency>,
     /// Every captured frame with its payload. The UI is sent previews and
     /// fetches the rest from here (`ws_frames`, `ws_frame`).
     pub frames: nova_core::wsstore::WsFrameStore,
@@ -163,6 +169,11 @@ impl StreamState {
         out
     }
 
+    /// Something is waiting to go to the UI.
+    fn has_pending(&self) -> bool {
+        !self.flows.is_empty() || !self.ws.is_empty() || !self.ws_dropped.is_empty()
+    }
+
     fn queue(&mut self, flow: Flow) {
         match self.slot.get(&flow.id) {
             Some(&i) => self.flows[i] = flow,
@@ -200,8 +211,18 @@ impl UiStream {
                 .spawn(move || {
                     let mut last_report = Instant::now();
                     loop {
-                        std::thread::sleep(FLUSH_EVERY);
-                        me.flush();
+                        // Sleep until something is queued, or the perf line is due.
+                        let pending = {
+                            let st = me.state.lock().unwrap();
+                            let until_report = PERF_EVERY.saturating_sub(last_report.elapsed());
+                            let (st, _) = me.wake.wait_timeout_while(st, until_report, |s| !s.has_pending()).unwrap();
+                            st.has_pending()
+                        };
+                        if pending {
+                            // Coalesce: whatever arrives within the tick goes out with it.
+                            std::thread::sleep(FLUSH_EVERY);
+                            me.flush();
+                        }
                         if last_report.elapsed() >= PERF_EVERY {
                             last_report = Instant::now();
                             me.report(&store);
@@ -239,6 +260,8 @@ impl UiStream {
                 st.queue(without_bytes(flow));
             }
         }
+        drop(st);
+        self.wake.notify_one();
     }
 
     /// Drop queued snapshots: the capture they belong to was just cleared, and
@@ -324,6 +347,7 @@ impl UiStream {
 
 impl FlowSink for UiStream {
     fn emit(&self, flow: Flow) {
+        self.efficiency.note_traffic();
         let mut st = self.state.lock().unwrap();
         // Nothing listening yet: nothing to queue for.
         if st.channel.is_none() {
@@ -337,6 +361,8 @@ impl FlowSink for UiStream {
             return;
         }
         st.queue(without_bytes(flow));
+        drop(st);
+        self.wake.notify_one();
     }
 }
 
@@ -350,6 +376,8 @@ impl WsSink for UiStream {
         let mut st = self.state.lock().unwrap();
         if st.channel.is_some() && st.paused.is_none() {
             st.queue_frame(preview);
+            drop(st);
+            self.wake.notify_one();
         }
     }
 }
@@ -398,6 +426,11 @@ pub struct AppState {
     pub net: Arc<RwLock<NetworkConditions>>,
     /// Per-host SSL-proxying scope (decrypt vs tunnel).
     pub tls_scope: Arc<RwLock<TlsScope>>,
+    /// Failed client handshakes and the hosts learned as passthrough from
+    /// them. In memory only (see `nova_core::passthrough`).
+    pub tls_failures: Arc<nova_core::passthrough::TlsFailures>,
+    /// Upstream proxy and bypass list, persisted in `routing.json`.
+    pub routing: Arc<RwLock<nova_proto::Routing>>,
     /// Body storage. Owned here rather than by the engine so spilled bodies stay
     /// readable across proxy stop/start within a session.
     pub bodies: Arc<BodyStore>,
@@ -459,6 +492,8 @@ impl AppState {
             scripts: ScriptEngine::new(),
             net: Arc::new(RwLock::new(NetworkConditions::default())),
             tls_scope: Arc::new(RwLock::new(TlsScope::default())),
+            tls_failures: Arc::new(nova_core::passthrough::TlsFailures::new()),
+            routing: Arc::new(RwLock::new(nova_proto::Routing::default())),
             bodies,
             flows,
             connects: Arc::new(ConnectLog::default()),
@@ -535,6 +570,8 @@ impl AppState {
             connects: self.connects.clone(),
             internal_port: self.mcp_port.clone(),
             keep_on_tcp: self.keep_on_tcp.clone(),
+            tls_failures: self.tls_failures.clone(),
+            routing: self.routing.clone(),
         }
     }
 
@@ -554,6 +591,11 @@ impl AppState {
 
     pub fn tls_scope_path(&self) -> PathBuf {
         self.data_dir.join("tls_scope.json")
+    }
+
+    /// Holds the upstream proxy's password, so written with `write_private`.
+    pub fn routing_path(&self) -> PathBuf {
+        self.data_dir.join("routing.json")
     }
 
     pub fn rules_path(&self) -> PathBuf {
@@ -580,7 +622,7 @@ fn new_token() -> String {
 
 /// Write `contents` to a file readable by this user only. On Windows the data
 /// directory under the profile already carries a per-user ACL.
-fn write_private(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

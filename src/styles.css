@@ -800,7 +800,7 @@ input, textarea, select { font-family: inherit; }
 }
 .warn-note { color: var(--c-amber) !important; }
 .warn-note code { font: 400 12px var(--font-mono); }
-.btn-primary.disabled { opacity: .45; pointer-events: none; }
+.btn-primary.disabled, .btn-neutral.disabled { opacity: .45; pointer-events: none; }
 /* status pip for the helper card */
 .dot { width: 8px; height: 8px; border-radius: var(--r-pill); flex: none; background: var(--faint); }
 .dot.ok { background: var(--accent); }
@@ -1876,3 +1876,34 @@ input, textarea, select { font-family: inherit; }
 .quit-row { display: flex; gap: 14px; align-items: flex-start; }
 .quit-row h2 { font: 600 14px var(--font-ui); color: var(--text); margin-bottom: 6px; }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2s; } }
+
+/* ------------------------- TLS connection failures ------------------------- */
+.tlsfail-list { display: flex; flex-direction: column; }
+.tlsfail-row {
+  display: flex; align-items: center; gap: 14px;
+  padding: 11px 0; border-top: 1px solid var(--border);
+}
+.tlsfail-row:first-child { border-top: none; padding-top: 2px; }
+.tlsfail-main { flex: 1; min-width: 0; }
+.tlsfail-host {
+  display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  font: 500 12.5px var(--font-mono); color: var(--text); word-break: break-all;
+}
+.tlsfail-tag {
+  font: 600 10.5px var(--font-ui);
+  padding: 2px 8px; border-radius: var(--r-pill); flex: none;
+}
+.tlsfail-tag.ok { color: var(--accent); background: rgba(62,181,109,.10); }
+.tlsfail-tag.warn { color: var(--c-amber); background: rgba(192,138,74,.12); }
+.tlsfail-tag.muted { color: var(--muted); background: var(--input); }
+.tlsfail-meta {
+  margin-top: 4px; font: 400 11.5px var(--font-ui); color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tlsfail-actions { display: flex; gap: 7px; flex: none; }
+.tlsfail-actions .btn-neutral { padding: 6px 11px; font-size: 12px; }
+
+/* The window is in the background: no cosmetic animation (see App.tsx). */
+html.app-background *,
+html.app-background *::before,
+html.app-background *::after { animation-play-state: paused !important; }

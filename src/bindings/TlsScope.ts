@@ -17,6 +17,13 @@ intercept_all: boolean,
  */
 include: Array<string>, 
 /**
- * Host globs to tunnel without decrypting (used when `intercept_all`).
+ * Host globs to tunnel without decrypting. Wins over `include`, so it
+ * applies in both modes.
  */
-exclude: Array<string>, };
+exclude: Array<string>, 
+/**
+ * Tunnel a host without decrypting once an app has rejected NovaProxy's
+ * certificate for it (certificate pinning, mutual TLS). Learned hosts last
+ * until the app quits or the list is cleared; see [`TlsFailure`].
+ */
+auto_passthrough: boolean, };
