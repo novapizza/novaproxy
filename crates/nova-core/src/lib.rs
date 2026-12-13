@@ -10,12 +10,14 @@ pub mod flow;
 pub mod flowstore;
 pub mod insights;
 pub mod intercept;
+pub mod lan;
 pub mod mcp;
 pub mod passthrough;
 pub mod procinfo;
 pub mod redact;
 pub mod rules;
 pub mod scripting;
+pub mod setup;
 pub mod timing;
 pub mod tlsscope;
 pub mod trust;
@@ -85,6 +87,10 @@ pub struct EngineHooks {
     pub tls_failures: Arc<TlsFailures>,
     /// Upstream proxy and bypass list, read on every new connection.
     pub routing: Arc<RwLock<Routing>>,
+    /// LAN mode's device list. Owned by the app so allowing a device does not
+    /// need the proxy restarted, and the list survives the restart that moves
+    /// the listener onto the network.
+    pub lan: Arc<lan::LanAccess>,
 }
 
 impl EngineHooks {
@@ -105,6 +111,7 @@ impl EngineHooks {
             keep_on_tcp: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             tls_failures: Arc::new(TlsFailures::new()),
             routing: Arc::new(RwLock::new(Routing::default())),
+            lan: Arc::new(lan::LanAccess::new()),
         }
     }
 }
@@ -186,7 +193,12 @@ pub fn start(
     let authority = ca.authority()?;
     let connects = hooks.connects.clone();
     let routing = hooks.routing.clone();
-    let shared = Arc::new(Shared::new(sink, ws_sink, hooks));
+    // Bound here rather than inside the proxy task, so a port that is taken
+    // fails this call instead of only a log line while the app shows the
+    // proxy as running.
+    let listener = bind(config.addr)?;
+    let addr = listener.local_addr()?;
+    let shared = Arc::new(Shared::new(sink, ws_sink, hooks).with_setup(setup::SetupInfo::new(ca, addr.port())));
     let handler = NovaHandler::new(shared.clone());
     let ws_handler = NovaWsHandler::new(shared.clone());
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
@@ -221,7 +233,7 @@ pub fn start(
         .header_read_timeout(IDLE_TIMEOUT);
 
     let proxy = Proxy::builder()
-        .with_addr(config.addr)
+        .with_listener(listener)
         .with_ca(authority)
         .with_http_connector(connector)
         .with_client(client)
@@ -240,5 +252,30 @@ pub fn start(
         }
     });
 
-    Ok(EngineHandle { stop: Some(stop_tx), addr: config.addr, shared })
+    Ok(EngineHandle { stop: Some(stop_tx), addr, shared })
+}
+
+/// Bind the proxy's listening socket.
+///
+/// A stopped engine releases its port as soon as it stops accepting (see the
+/// vendored hudsucker's notes), but that happens on another task. Moving the
+/// listener (LAN mode on or off) stops the old engine and starts the new one
+/// straight away, so a port still in use is retried briefly before giving up.
+fn bind(addr: SocketAddr) -> Result<tokio::net::TcpListener> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match std::net::TcpListener::bind(addr) {
+            Ok(listener) => {
+                listener.set_nonblocking(true)?;
+                return Ok(tokio::net::TcpListener::from_std(listener)?);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                anyhow::bail!("port {} is already in use by another program", addr.port())
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
 }

@@ -94,6 +94,10 @@ pub struct Shared {
     pub tls_failures: Arc<crate::passthrough::TlsFailures>,
     /// Upstream proxy and bypass list.
     pub routing: Arc<RwLock<nova_proto::Routing>>,
+    /// Which devices on the network may use the proxy (see `lan`).
+    pub lan: Arc<crate::lan::LanAccess>,
+    /// The device setup page's content; `None` serves no page (tests).
+    pub setup: Option<crate::setup::SetupInfo>,
 }
 
 impl Shared {
@@ -115,7 +119,15 @@ impl Shared {
             keep_on_tcp: hooks.keep_on_tcp,
             tls_failures: hooks.tls_failures,
             routing: hooks.routing,
+            lan: hooks.lan,
+            setup: None,
         }
+    }
+
+    /// Serve the device setup page with this content.
+    pub fn with_setup(mut self, setup: crate::setup::SetupInfo) -> Self {
+        self.setup = Some(setup);
+        self
     }
 
     /// Bytes of each captured body retained in memory (and streamed to the UI).

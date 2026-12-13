@@ -2067,6 +2067,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2679,6 +2689,7 @@ dependencies = [
  "hudsucker",
  "hyper-rustls",
  "hyper-util",
+ "if-addrs",
  "libc",
  "libproc",
  "netstat2",
@@ -2745,6 +2756,7 @@ dependencies = [
  "libc",
  "nova-core",
  "nova-proto",
+ "qrcode",
  "reqwest 0.12.28",
  "rmcp",
  "schemars 1.2.1",
@@ -3417,6 +3429,12 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quick-error"

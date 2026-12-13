@@ -67,6 +67,7 @@ import { InsightsSection } from "./InsightsSection";
 import { TlsFailuresCard } from "./TlsFailuresCard";
 import { RoutingSettings, upstreamLabel } from "./RoutingSettings";
 import { LaunchCard } from "./LaunchCard";
+import { DevicesSettings } from "./DevicesSettings";
 import { visibleInterval } from "./visibleInterval";
 import {
   badge as insightBadge,
@@ -200,6 +201,8 @@ export function App() {
   const [net, setNet] = useState<NetworkConditions>({ enabled: false, latency_ms: 0, down_kbps: 0 });
   const [routing, setRouting] = useState<Routing | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // The tab Settings opens on: General, unless a device asked to connect.
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   /** What's New, open; `since` is the version that ran before an update. */
   const [whatsNew, setWhatsNew] = useState<{ since: string | null } | null>(null);
@@ -567,6 +570,29 @@ export function App() {
     else if (coach === "list" && flows.length > 0) setCoach(null);
   }, [coach, recording, flows.length]);
 
+  // LAN mode: say when a device asks to use the proxy, once per device. It
+  // waits, refused, until someone allows it, and nobody would know to look.
+  const announcedDevices = useRef(new Set<string>());
+  // Through a ref: `showToast` is a new function every render, and as a
+  // dependency it would restart the interval before it ever fired.
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  useEffect(() => {
+    if (!proxy.running) return;
+    const check = () => void api.lanStatus().then((lan) => {
+      if (!lan.enabled) {
+        announcedDevices.current.clear();
+        return;
+      }
+      for (const d of lan.devices) {
+        if (d.state !== "pending" || announcedDevices.current.has(d.ip)) continue;
+        announcedDevices.current.add(d.ip);
+        showToastRef.current(`${d.name} (${d.ip}) wants to use NovaProxy. Allow it in Settings › Devices.`, { ms: 9000 });
+      }
+    }).catch(() => {});
+    return visibleInterval(check, 3000, { onShow: check });
+  }, [proxy.running]);
+
   // Refresh the captured counter while running and visible.
   useEffect(() => {
     if (!proxy.running) return;
@@ -688,6 +714,7 @@ export function App() {
       { id: "rules", icon: "git-branch", label: "Open Rules", run: () => goSection("rules") },
       { id: "scripts", icon: "braces", label: "Open Scripts", run: () => goSection("scripts") },
       { id: "certs", icon: "shield-check", label: "Open Certificate", run: () => goSection("certs") },
+      { id: "devices", icon: "users", label: "Set up a phone, emulator or simulator", run: () => { setSettingsTab("devices"); openSettings(); } },
       { id: "walkthrough", icon: "play", label: "Show the getting-started walkthrough", run: () => { setSettingsOpen(false); setCoach(null); openOnboarding(); } },
       { id: "whats-new", icon: "info", label: "What's new in NovaProxy", run: () => setWhatsNew({ since: null }) },
     ],
@@ -1198,7 +1225,8 @@ export function App() {
           prefs={prefs} setPrefs={setPrefs}
           showToast={showToast}
           onRoutingSaved={setRouting}
-          onClose={() => setSettingsOpen(false)}
+          initialTab={settingsTab}
+          onClose={() => { setSettingsOpen(false); setSettingsTab("general"); }}
           onWalkthrough={() => { setSettingsOpen(false); setCoach(null); openOnboarding(); }}
         />
       )}
@@ -1667,11 +1695,12 @@ function TlsScopeCard({ showToast, version }: { showToast: ShowToast; version: n
 
 /* ------------------------------ settings modal ------------------------------ */
 
-type SettingsTab = "general" | "network" | "mcp" | "setup";
+type SettingsTab = "general" | "network" | "devices" | "mcp" | "setup";
 
 const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
   { id: "general", label: "General" },
   { id: "network", label: "Network" },
+  { id: "devices", label: "Devices" },
   { id: "mcp", label: "MCP" },
   { id: "setup", label: "Getting started" },
 ];
@@ -1679,7 +1708,7 @@ const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
 function SettingsModal({
   port, proxyRunning, ca, net, setNet, mcp, setMcp,
   helper, setHelper, update, setUpdate, onCheckUpdates, revealUpdates,
-  prefs, setPrefs, showToast, onRoutingSaved, onClose, onWalkthrough,
+  prefs, setPrefs, showToast, onRoutingSaved, initialTab, onClose, onWalkthrough,
 }: {
   port: number;
   proxyRunning: boolean;
@@ -1701,11 +1730,12 @@ function SettingsModal({
   showToast: ShowToast;
   /** The upstream proxy or bypass list was saved; the status bar shows it. */
   onRoutingSaved: (r: Routing) => void;
+  initialTab: SettingsTab;
   onClose: () => void;
   /** Re-open the first-run walkthrough; closes Settings on the way. */
   onWalkthrough: () => void;
 }) {
-  const [tab, setTab] = useState<SettingsTab>("general");
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   return (
     <>
       <div className="scrim modal-scrim" onClick={onClose}>
@@ -1797,6 +1827,10 @@ function SettingsModal({
               </label>
             </div>
           </>)}
+
+          {tab === "devices" && (
+            <DevicesSettings port={port} proxyRunning={proxyRunning} showToast={showToast} />
+          )}
 
           {tab === "mcp" && (<>
             <h3>MCP server</h3>
