@@ -527,14 +527,27 @@ impl HttpHandler for NovaHandler {
     /// loopback or bypassed.
     async fn connect_tunnel(
         &mut self,
-        _ctx: &HttpContext,
+        ctx: &HttpContext,
         authority: &hudsucker::hyper::http::uri::Authority,
-    ) -> std::io::Result<tokio::net::TcpStream> {
-        let proxy = crate::upstream::proxy_for(&self.shared.routing.read().unwrap(), authority.host()).cloned();
-        match proxy {
-            Some(proxy) => crate::upstream::connect_via(&proxy, authority.as_str()).await,
-            None => tokio::net::TcpStream::connect(authority.as_str()).await,
+    ) -> std::io::Result<hudsucker::TunnelStream> {
+        use std::io::{Error, ErrorKind};
+        // The setup page lives in the proxy; there is nothing behind it to
+        // connect to. Its tunnel opens for devices still waiting for approval
+        // (see `gate`), so reaching here must never become a real connection.
+        if authority.host().eq_ignore_ascii_case(crate::setup::SETUP_HOST) {
+            return Err(Error::new(ErrorKind::ConnectionRefused, "the setup page is answered by NovaProxy itself"));
         }
+        let peer = ctx.client_addr.ip().to_canonical();
+        let lan = self.shared.lan.clone();
+        if !lan.is_allowed(peer) {
+            return Err(Error::new(ErrorKind::PermissionDenied, "this device is not allowed to use NovaProxy"));
+        }
+        let proxy = crate::upstream::proxy_for(&self.shared.routing.read().unwrap(), authority.host()).cloned();
+        let stream = match proxy {
+            Some(proxy) => crate::upstream::connect_via(&proxy, authority.as_str()).await?,
+            None => tokio::net::TcpStream::connect(authority.as_str()).await?,
+        };
+        Ok(if peer.is_loopback() { Box::new(stream) } else { Box::new(crate::lan::Revocable::new(stream, lan, peer)) })
     }
 
     async fn handle_error(
