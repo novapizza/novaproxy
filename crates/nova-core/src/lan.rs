@@ -14,8 +14,12 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use nova_proto::{LanAccessState, LanAddress, LanDevice};
 
@@ -40,6 +44,9 @@ pub enum Access {
 pub struct LanAccess {
     enabled: AtomicBool,
     devices: Mutex<HashMap<IpAddr, LanDevice>>,
+    /// Goes up whenever access is taken away (blocked, forgotten, LAN mode
+    /// off), so open tunnels know to check again (see [`Revocable`]).
+    revocations: AtomicU64,
 }
 
 impl LanAccess {
@@ -56,6 +63,23 @@ impl LanAccess {
     pub fn set_enabled(&self, on: bool) {
         self.enabled.store(on, Ordering::Relaxed);
         self.devices.lock().unwrap().clear();
+        self.revoked();
+    }
+
+    fn revoked(&self) {
+        self.revocations.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The revocation count, read before an access check so that anything
+    /// revoked after the check is still seen (see [`Revocable::new`]).
+    pub fn mark(&self) -> u64 {
+        self.revocations.load(Ordering::SeqCst)
+    }
+
+    /// Whether `ip` may still use the proxy, without recording a request.
+    pub fn is_allowed(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        ip.is_loopback() || (self.enabled() && self.state_of(ip) == Some(LanAccessState::Allowed))
     }
 
     /// Decide on a request from `ip`, recording the device as seen.
@@ -123,18 +147,23 @@ impl LanAccess {
     /// Allow or block a device the proxy has seen. `false` when it has not
     /// (LAN mode was turned off since, say).
     pub fn set_state(&self, ip: IpAddr, state: LanAccessState) -> bool {
-        match self.devices.lock().unwrap().get_mut(&ip.to_canonical()) {
+        let found = match self.devices.lock().unwrap().get_mut(&ip.to_canonical()) {
             Some(d) => {
                 d.state = state;
                 true
             }
             None => false,
+        };
+        if found && state != LanAccessState::Allowed {
+            self.revoked();
         }
+        found
     }
 
     /// Forget a device: its next request makes it pending again.
     pub fn forget(&self, ip: IpAddr) {
         self.devices.lock().unwrap().remove(&ip.to_canonical());
+        self.revoked();
     }
 
     /// Every device seen, pending first, then most recently seen.
@@ -145,6 +174,68 @@ impl LanAccess {
             pending(a).cmp(&pending(b)).then(b.last_seen.total_cmp(&a.last_seen))
         });
         list
+    }
+}
+
+/// A tunnel's connection for a device on the network, cut off once that
+/// device loses access.
+///
+/// Each request a device sends through a decrypted connection is checked on
+/// its own, but a tunnel NovaProxy does not decrypt, or a WebSocket it relays,
+/// is one long connection. Without this, blocking a device, forgetting it or
+/// turning LAN mode off would leave those running. The check is a counter
+/// read until something is revoked; then the device's state is looked up
+/// once more, and the next read or write fails if it lost access.
+pub struct Revocable<S> {
+    inner: S,
+    lan: Arc<LanAccess>,
+    peer: IpAddr,
+    seen: u64,
+}
+
+impl<S> Revocable<S> {
+    /// `mark` is [`LanAccess::mark`] read *before* the access check that let
+    /// this connection open. Taken any later, a device revoked while the
+    /// connection was being made would keep it.
+    pub fn new(inner: S, lan: Arc<LanAccess>, peer: IpAddr, mark: u64) -> Self {
+        Self { inner, lan, peer, seen: mark }
+    }
+
+    fn check(&mut self) -> std::io::Result<()> {
+        let now = self.lan.mark();
+        if now == self.seen {
+            return Ok(());
+        }
+        if self.lan.is_allowed(self.peer) {
+            self.seen = now;
+            return Ok(());
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "this device is no longer allowed to use NovaProxy",
+        ))
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Revocable<S> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        self.check()?;
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Revocable<S> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        self.check()?;
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
@@ -349,6 +440,62 @@ mod tests {
         for (ua, want) in cases {
             assert_eq!(device_name(ua), want, "{ua}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_stops_once_its_device_loses_access() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let lan = Arc::new(LanAccess::new());
+        lan.set_enabled(true);
+        let phone = ip("192.168.1.20");
+        lan.check(phone, None);
+        lan.set_state(phone, LanAccessState::Allowed);
+
+        let (a, mut b) = tokio::io::duplex(64);
+        let mut tunnel = Revocable::new(a, lan.clone(), phone, lan.mark());
+        tunnel.write_all(b"one").await.unwrap();
+        let mut buf = [0u8; 3];
+        b.read_exact(&mut buf).await.unwrap();
+        // Another device being blocked does not touch this one.
+        lan.check(ip("192.168.1.21"), None);
+        lan.set_state(ip("192.168.1.21"), LanAccessState::Blocked);
+        tunnel.write_all(b"two").await.unwrap();
+
+        lan.set_state(phone, LanAccessState::Blocked);
+        let err = tunnel.write_all(b"three").await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::ConnectionAborted);
+        assert!(tunnel.read(&mut buf).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn access_revoked_while_the_connection_was_opening_still_counts() {
+        use tokio::io::AsyncWriteExt;
+        let lan = Arc::new(LanAccess::new());
+        lan.set_enabled(true);
+        let phone = ip("192.168.1.20");
+        lan.check(phone, None);
+        lan.set_state(phone, LanAccessState::Allowed);
+        // Checked and allowed; blocked while the upstream connection opens.
+        let mark = lan.mark();
+        assert!(lan.is_allowed(phone));
+        lan.set_state(phone, LanAccessState::Blocked);
+        let (a, _b) = tokio::io::duplex(64);
+        let mut tunnel = Revocable::new(a, lan.clone(), phone, mark);
+        assert!(tunnel.write_all(b"x").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn turning_lan_mode_off_stops_every_device_tunnel() {
+        use tokio::io::AsyncWriteExt;
+        let lan = Arc::new(LanAccess::new());
+        lan.set_enabled(true);
+        let phone = ip("192.168.1.20");
+        lan.check(phone, None);
+        lan.set_state(phone, LanAccessState::Allowed);
+        let (a, _b) = tokio::io::duplex(64);
+        let mut tunnel = Revocable::new(a, lan.clone(), phone, lan.mark());
+        lan.set_enabled(false);
+        assert!(tunnel.write_all(b"x").await.is_err());
     }
 
     #[test]

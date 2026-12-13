@@ -85,6 +85,13 @@ pub struct HttpContext {
     pub client_addr: SocketAddr,
 }
 
+/// NovaProxy patch: any byte stream can sit behind a tunnel.
+pub trait TunnelIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static> TunnelIo for T {}
+
+/// NovaProxy patch: what [`HttpHandler::connect_tunnel`] returns.
+pub type TunnelStream = Box<dyn TunnelIo>;
+
 /// Context for websocket messages.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum WebSocketContext {
@@ -168,17 +175,18 @@ pub trait HttpHandler: Clone + Send + Sync + 'static {
         async {}
     }
 
-    /// NovaProxy patch: open the TCP connection behind a tunnel the proxy
-    /// does not decrypt, and behind a WebSocket it relays. `authority` is
+    /// NovaProxy patch: open the connection behind a tunnel the proxy does
+    /// not decrypt, and behind a WebSocket it relays. `authority` is
     /// `host:port`. Defaults to connecting directly; an embedder overrides it
-    /// to go through an upstream proxy.
+    /// to go through an upstream proxy, or to wrap the stream (to cut it off
+    /// later, say).
     fn connect_tunnel(
         &mut self,
         _ctx: &HttpContext,
         authority: &hyper::http::uri::Authority,
-    ) -> impl Future<Output = std::io::Result<tokio::net::TcpStream>> + Send {
+    ) -> impl Future<Output = std::io::Result<TunnelStream>> + Send {
         let target = authority.as_str().to_string();
-        async move { tokio::net::TcpStream::connect(target).await }
+        async move { Ok(Box::new(tokio::net::TcpStream::connect(target).await?) as TunnelStream) }
     }
 }
 
