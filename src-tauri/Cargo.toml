@@ -58,6 +58,9 @@ rmcp = { version = "3.0.0", features = ["server", "macros", "transport-streamabl
 tauri-plugin-updater = "2.10.1"
 crash-handler = "0.8.0"
 libc = "0.2.189"
+# The QR code a phone scans to reach the device setup page. SVG only: the
+# default features pull in the `image` crate.
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 
 # The crash marker is written from inside an exception filter, where only
 # non-allocating Win32 calls are safe (see `crash.rs`).

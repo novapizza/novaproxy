@@ -20,6 +20,12 @@ import type { StreamBatch } from "./streamQueue";
 import type { UpdateStatus } from "./bindings/UpdateStatus";
 import type { UpdateProgress } from "./bindings/UpdateProgress";
 import type { InsightReport } from "./bindings/InsightReport";
+import type { LanStatus } from "./bindings/LanStatus";
+import type { LanDevice } from "./bindings/LanDevice";
+import type { LanAccessState } from "./bindings/LanAccessState";
+import type { AndroidStatus } from "./bindings/AndroidStatus";
+import type { AndroidDevice } from "./bindings/AndroidDevice";
+import type { IosSimulator } from "./bindings/IosSimulator";
 
 /** Thin typed wrappers over the Tauri command surface. */
 export const api = {
@@ -98,6 +104,25 @@ export const api = {
   /** Upstream proxy and bypass list. */
   getRouting: () => invoke<Routing>("get_routing"),
   setRouting: (routing: Routing) => invoke<void>("set_routing", { routing }),
+
+  /** LAN mode: the proxy on the local network, for phones and tablets. */
+  lanStatus: () => invoke<LanStatus>("lan_status"),
+  setLanMode: (enabled: boolean) => invoke<LanStatus>("set_lan_mode", { enabled }),
+  setLanDevice: (ip: string, access: LanAccessState) => invoke<LanDevice[]>("set_lan_device", { ip, access }),
+  forgetLanDevice: (ip: string) => invoke<LanDevice[]>("forget_lan_device", { ip }),
+  /** An SVG QR code for `text`. */
+  qrSvg: (text: string) => invoke<string>("qr_svg", { text }),
+
+  /** Emulators and USB phones `adb` can see. */
+  androidStatus: () => invoke<AndroidStatus>("android_status"),
+  androidRoute: (serial: string) => invoke<void>("android_route", { serial }),
+  androidUnroute: (serial: string) => invoke<void>("android_unroute", { serial }),
+  /** Copy the certificate to the device's Downloads; returns where it went. */
+  androidPushCert: (serial: string) => invoke<string>("android_push_cert", { serial }),
+
+  /** Booted iOS Simulators (macOS only). */
+  iosSimulators: () => invoke<IosSimulator[]>("ios_simulators"),
+  iosSimulatorInstallCert: (udid: string) => invoke<void>("ios_simulator_install_cert", { udid }),
 
   /** Start a program with the proxy and CA environment set; returns its pid. */
   launchApp: (program: string, args: string[], chromium: boolean) =>
@@ -384,4 +409,10 @@ export type {
   UpdateStatus,
   UpdateProgress,
   InsightReport,
+  LanStatus,
+  LanDevice,
+  LanAccessState,
+  AndroidStatus,
+  AndroidDevice,
+  IosSimulator,
 };

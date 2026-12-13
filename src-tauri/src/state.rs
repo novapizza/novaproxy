@@ -431,6 +431,12 @@ pub struct AppState {
     pub tls_failures: Arc<nova_core::passthrough::TlsFailures>,
     /// Upstream proxy and bypass list, persisted in `routing.json`.
     pub routing: Arc<RwLock<nova_proto::Routing>>,
+    /// LAN mode's device list. In memory only, and LAN mode starts off at each
+    /// launch (see `nova_core::lan`).
+    pub lan: Arc<nova_core::lan::LanAccess>,
+    /// Android devices whose proxy setting NovaProxy changed this session, so
+    /// quitting can put them back (see `android`).
+    pub android_proxied: Mutex<Vec<(String, u16)>>,
     /// Body storage. Owned here rather than by the engine so spilled bodies stay
     /// readable across proxy stop/start within a session.
     pub bodies: Arc<BodyStore>,
@@ -494,6 +500,8 @@ impl AppState {
             tls_scope: Arc::new(RwLock::new(TlsScope::default())),
             tls_failures: Arc::new(nova_core::passthrough::TlsFailures::new()),
             routing: Arc::new(RwLock::new(nova_proto::Routing::default())),
+            lan: Arc::new(nova_core::lan::LanAccess::new()),
+            android_proxied: Mutex::new(Vec::new()),
             bodies,
             flows,
             connects: Arc::new(ConnectLog::default()),
@@ -572,6 +580,7 @@ impl AppState {
             keep_on_tcp: self.keep_on_tcp.clone(),
             tls_failures: self.tls_failures.clone(),
             routing: self.routing.clone(),
+            lan: self.lan.clone(),
         }
     }
 

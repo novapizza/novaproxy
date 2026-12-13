@@ -216,6 +216,89 @@ pub struct UpstreamProxy {
     pub password: String,
 }
 
+/// Whether a device on the local network may use the proxy (LAN mode).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/bindings/")]
+#[serde(rename_all = "snake_case")]
+pub enum LanAccessState {
+    /// Seen, but nobody has allowed it yet: its requests are refused.
+    Pending,
+    Allowed,
+    Blocked,
+}
+
+/// A phone, tablet or other computer that connected to the proxy over the
+/// local network.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/bindings/")]
+pub struct LanDevice {
+    pub ip: String,
+    /// Best guess from its `User-Agent`, such as "Android · Pixel 7".
+    pub name: String,
+    pub state: LanAccessState,
+    /// Unix milliseconds.
+    pub first_seen: f64,
+    pub last_seen: f64,
+    /// Requests seen from it; refused ones too, while it is pending.
+    pub requests: u32,
+}
+
+/// One of this computer's IPv4 addresses a device could reach the proxy on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/bindings/")]
+pub struct LanAddress {
+    pub ip: String,
+    /// The network adapter's name, such as "Wi-Fi" or "en0".
+    pub interface: String,
+    /// The address the default route leaves from: the one to try first.
+    pub primary: bool,
+}
+
+/// LAN mode as the UI sees it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/bindings/")]
+pub struct LanStatus {
+    pub enabled: bool,
+    /// The port devices connect to: the proxy's own.
+    pub port: u16,
+    pub addresses: Vec<LanAddress>,
+    pub devices: Vec<LanDevice>,
+}
+
+/// A device `adb` can see: an emulator or a phone connected by USB.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/bindings/")]
+pub struct AndroidDevice {
+    pub serial: String,
+    /// The model `adb devices -l` reports, or the serial.
+    pub name: String,
+    pub emulator: bool,
+    /// `device` when usable; `unauthorized` until the phone accepts this
+    /// computer's debugging key, `offline` while it is starting.
+    pub adb_state: String,
+    /// The proxy currently set on it (`settings get global http_proxy`), if any.
+    pub proxy: Option<String>,
+}
+
+/// What `adb` gives NovaProxy to work with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/bindings/")]
+pub struct AndroidStatus {
+    /// Path of the `adb` in use; `None` when none was found.
+    pub adb: Option<String>,
+    pub devices: Vec<AndroidDevice>,
+}
+
+/// A booted iOS Simulator (macOS only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/bindings/")]
+pub struct IosSimulator {
+    pub udid: String,
+    pub name: String,
+    /// Such as "iOS 17.0".
+    pub runtime: String,
+}
+
 /// A request held at a breakpoint, streamed to the UI so it can be edited and
 /// then continued or aborted.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

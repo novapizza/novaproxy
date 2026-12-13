@@ -1308,20 +1308,31 @@ pub async fn regenerate_ca(state: State<'_, Arc<AppState>>) -> Result<CaStatus, 
 
 /* ------------------------------- helpers ------------------------------- */
 
-/// Start the engine if it isn't already running; return its listen address.
-fn ensure_engine(state: &AppState, port: Option<u16>) -> Result<SocketAddr, String> {
+/// Start the engine if it isn't already running.
+///
+/// Returns the address this computer's own clients use: loopback, even when
+/// LAN mode has the engine listening on every interface. The system proxy and
+/// replays are pointed at it, and `0.0.0.0` is not an address to connect to.
+pub(crate) fn ensure_engine(state: &AppState, port: Option<u16>) -> Result<SocketAddr, String> {
     if let Some(handle) = state.engine.lock().unwrap().as_ref() {
-        return Ok(handle.addr);
+        return Ok(loopback(handle.addr));
     }
-    let addr = SocketAddr::from(([127, 0, 0, 1], port.unwrap_or(9090)));
+    let ip = if state.lan.enabled() { std::net::Ipv4Addr::UNSPECIFIED } else { std::net::Ipv4Addr::LOCALHOST };
+    let addr = SocketAddr::from((ip, port.unwrap_or(9090)));
     let handle = {
         let ca_guard = state.ca.lock().unwrap();
         let ca = ca_guard.as_ref().ok_or_else(|| "Certificate authority not initialized".to_string())?;
         nova_core::start(EngineConfig { addr }, ca, state.stream.clone(), state.stream.clone(), state.hooks())
             .map_err(|e| format!("failed to start proxy: {e}"))?
     };
+    let addr = loopback(handle.addr);
     *state.engine.lock().unwrap() = Some(handle);
     Ok(addr)
+}
+
+/// The loopback address on the same port as `addr`.
+fn loopback(addr: SocketAddr) -> SocketAddr {
+    SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, addr.port()))
 }
 
 /// The persisted snapshot: `Ok(None)` only when there is no file.
@@ -1348,7 +1359,7 @@ fn make_status(state: &AppState) -> ProxyStatus {
     match state.engine.lock().unwrap().as_ref() {
         Some(handle) => ProxyStatus {
             running: true,
-            host: Some(handle.addr.ip().to_string()),
+            host: Some(loopback(handle.addr).ip().to_string()),
             port: Some(handle.addr.port()),
             flows_captured,
             system_proxy,

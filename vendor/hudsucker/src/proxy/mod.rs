@@ -185,6 +185,12 @@ where
             }
         }
 
+        // NovaProxy patch: release the port before waiting for open
+        // connections to finish, so a new engine can bind it straight away.
+        // Upstream held it until the last connection closed, which can be
+        // minutes for a long-lived tunnel.
+        drop(listener);
+
         shutdown.shutdown().await;
 
         Ok(())

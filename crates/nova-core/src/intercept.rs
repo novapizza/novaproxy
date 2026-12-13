@@ -74,10 +74,69 @@ impl NovaHandler {
     pub fn new(shared: Arc<Shared>) -> Self {
         Self { shared, pending: VecDeque::new(), connect_process: None }
     }
+
+    /// Answer a request here instead of forwarding it: the setup page, or a
+    /// refusal for a device on the network nobody has allowed (see `lan`).
+    /// `None` lets it through.
+    fn gate(&self, peer: std::net::IpAddr, req: &Request<Body>) -> Option<Response<Body>> {
+        let peer = peer.to_canonical();
+        let user_agent = header_value(req.headers(), "user-agent");
+        let lan = &self.shared.lan;
+        let is_connect = req.method() == hudsucker::hyper::Method::CONNECT;
+
+        if let Some(setup) = &self.shared.setup {
+            // `https://nova.proxy` checks the certificate, so its tunnel opens
+            // for a device still waiting for approval; what comes through it
+            // is answered below and never leaves the proxy.
+            if is_connect && crate::setup::is_setup_authority(req.uri()) {
+                return None;
+            }
+            let host = header_value(req.headers(), "host");
+            if !is_connect && crate::setup::is_setup_request(req.uri(), host.as_deref(), setup.port) {
+                if !peer.is_loopback() && !lan.enabled() {
+                    return Some(refusal("NovaProxy: LAN mode is off. Turn it on in NovaProxy › Settings › Devices."));
+                }
+                // Recorded like any request: a phone's browser names its model,
+                // which is the best name the device list will get.
+                lan.check(peer, user_agent.as_deref());
+                let visitor = crate::setup::Visitor {
+                    ip: peer,
+                    state: lan.state_of(peer),
+                    user_agent: user_agent.as_deref(),
+                    host: host.as_deref(),
+                    direct: req.uri().authority().is_none(),
+                };
+                let path = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
+                return Some(crate::setup::respond(path, setup, &visitor));
+            }
+        }
+
+        match lan.check(peer, user_agent.as_deref()) {
+            crate::lan::Access::Allowed => None,
+            crate::lan::Access::Pending => Some(refusal(
+                "NovaProxy: this device is waiting for approval. On the computer, allow it in NovaProxy › Settings › Devices.",
+            )),
+            crate::lan::Access::Refused => Some(refusal("NovaProxy: this device is not allowed to use the proxy.")),
+        }
+    }
+}
+
+fn refusal(text: &'static str) -> Response<Body> {
+    Response::builder()
+        .status(403)
+        .header("content-type", "text/plain; charset=utf-8")
+        .body(Body::from(text))
+        .expect("static response")
 }
 
 impl HttpHandler for NovaHandler {
     async fn handle_request(&mut self, ctx: &HttpContext, req: Request<Body>) -> RequestOrResponse {
+        // Who may use the proxy, and the device setup page, come before
+        // everything else: a refused device gets nothing recorded or forwarded.
+        if let Some(resp) = self.gate(ctx.client_addr.ip(), &req) {
+            return RequestOrResponse::Response(resp);
+        }
+
         // CONNECT establishes the TLS tunnel; hudsucker then re-delivers the
         // decrypted inner requests here. Don't record the tunnel itself — doing
         // so would desync the request↔response FIFO below.
@@ -393,6 +452,14 @@ impl HttpHandler for NovaHandler {
         let Some(host) = req.uri().host().map(|h| h.to_string()) else {
             return true;
         };
+        // The setup page is answered by the proxy itself, so it is always
+        // decrypted: scope and the bypass list are about real sites. Its
+        // handshake failing is the expected answer to "is the certificate
+        // installed yet?", which must not teach automatic passthrough to stop
+        // decrypting it.
+        if crate::setup::is_setup_authority(req.uri()) {
+            return true;
+        }
         // Bypass-list hosts: tunneled, and not even listed.
         if crate::upstream::is_bypassed(&self.shared.routing.read().unwrap(), &host) {
             return false;
@@ -440,6 +507,11 @@ impl HttpHandler for NovaHandler {
         authority: &hudsucker::hyper::http::uri::Authority,
         err: &std::io::Error,
     ) {
+        // A device without the certificate yet, opening `https://nova.proxy`
+        // to check it: not a failure worth listing (see `should_intercept`).
+        if authority.host().eq_ignore_ascii_case(crate::setup::SETUP_HOST) {
+            return;
+        }
         let learn = self.shared.tls_scope.read().unwrap().auto_passthrough;
         self.shared.tls_failures.record_failure(
             authority.host(),
@@ -1337,5 +1409,106 @@ mod tests {
     #[test]
     fn quoted_commas_do_not_split_an_alternative() {
         assert_eq!(split_alt_svc(r#"h2="a,b:443"; ma=1, h3=":443""#), vec![r#"h2="a,b:443"; ma=1"#, r#" h3=":443""#]);
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use std::net::IpAddr;
+    use std::sync::Arc;
+
+    use hudsucker::hyper::Request;
+    use hudsucker::Body;
+    use nova_proto::LanAccessState;
+
+    use super::NovaHandler;
+    use crate::flow::Shared;
+
+    struct NoopFlowSink;
+    impl crate::flow::FlowSink for NoopFlowSink {
+        fn emit(&self, _flow: nova_proto::Flow) {}
+    }
+
+    fn handler() -> NovaHandler {
+        let hooks = crate::EngineHooks::in_memory(Arc::new(crate::breakpoint::Breakpoints::new(Arc::new(
+            crate::breakpoint::NoopBreakpointSink,
+        ))));
+        let dir = std::env::temp_dir().join(format!("novaproxy-gate-{}", std::process::id()));
+        let ca = crate::ca::CaMaterial::load_or_create(&dir).unwrap();
+        let shared = Shared::new(Arc::new(NoopFlowSink), Arc::new(crate::flow::NoopWsSink), hooks)
+            .with_setup(crate::setup::SetupInfo::new(&ca, 9090));
+        NovaHandler::new(Arc::new(shared))
+    }
+
+    fn get(uri: &str) -> Request<Body> {
+        Request::builder()
+            .uri(uri)
+            .header("user-agent", "Mozilla/5.0 (Linux; Android 14; Pixel 7)")
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn connect(authority: &str) -> Request<Body> {
+        Request::builder().method("CONNECT").uri(authority).body(Body::empty()).unwrap()
+    }
+
+    const PHONE: &str = "192.168.1.20";
+    const HERE: &str = "127.0.0.1";
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn this_computer_is_never_stopped() {
+        let h = handler();
+        assert!(h.gate(ip(HERE), &get("http://example.com/")).is_none());
+        assert!(h.gate(ip(HERE), &connect("example.com:443")).is_none());
+    }
+
+    #[test]
+    fn with_lan_mode_off_other_addresses_are_refused() {
+        let h = handler();
+        assert_eq!(h.gate(ip(PHONE), &get("http://example.com/")).unwrap().status(), 403);
+        assert_eq!(h.gate(ip(PHONE), &get("http://nova.proxy/")).unwrap().status(), 403);
+        assert!(h.shared.lan.devices().is_empty());
+    }
+
+    #[test]
+    fn a_new_device_is_refused_until_allowed_and_then_passes() {
+        let h = handler();
+        h.shared.lan.set_enabled(true);
+        assert_eq!(h.gate(ip(PHONE), &connect("example.com:443")).unwrap().status(), 403);
+        assert_eq!(h.shared.lan.devices()[0].state, LanAccessState::Pending);
+        h.shared.lan.set_state(ip(PHONE), LanAccessState::Allowed);
+        assert!(h.gate(ip(PHONE), &connect("example.com:443")).is_none());
+        assert!(h.gate(ip(PHONE), &get("http://example.com/")).is_none());
+        h.shared.lan.set_state(ip(PHONE), LanAccessState::Blocked);
+        assert_eq!(h.gate(ip(PHONE), &get("http://example.com/")).unwrap().status(), 403);
+    }
+
+    #[test]
+    fn the_setup_page_is_served_to_a_device_still_waiting() {
+        let h = handler();
+        h.shared.lan.set_enabled(true);
+        // Opened directly from the QR code, before the device uses the proxy.
+        let direct = Request::builder().uri("/").header("host", "192.168.1.5:9090").body(Body::empty()).unwrap();
+        let resp = h.gate(ip(PHONE), &direct).unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-type"], "text/html; charset=utf-8");
+        // Through the proxy, by name; and the certificate check's tunnel opens.
+        assert_eq!(h.gate(ip(PHONE), &get("http://nova.proxy/ca.crt")).unwrap().status(), 200);
+        assert!(h.gate(ip(PHONE), &connect("nova.proxy:443")).is_none());
+        // The page named the device from its browser.
+        assert_eq!(h.shared.lan.devices()[0].name, "Android · Pixel 7");
+        // Other sites are still refused.
+        assert_eq!(h.gate(ip(PHONE), &get("http://example.com/")).unwrap().status(), 403);
+    }
+
+    #[test]
+    fn the_setup_page_is_served_on_this_computer_too() {
+        let h = handler();
+        let resp = h.gate(ip(HERE), &Request::builder().uri("/ca.pem").body(Body::empty()).unwrap()).unwrap();
+        assert_eq!(resp.status(), 200);
     }
 }

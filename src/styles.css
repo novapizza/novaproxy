@@ -1903,6 +1903,45 @@ input, textarea, select { font-family: inherit; }
 .tlsfail-actions { display: flex; gap: 7px; flex: none; }
 .tlsfail-actions .btn-neutral { padding: 6px 11px; font-size: 12px; }
 
+/* ------------------------------- Devices ------------------------------- */
+.devices-lan { margin-bottom: 4px; }
+.devices-connect { display: flex; gap: 18px; align-items: flex-start; }
+.devices-qr {
+  width: 176px; height: 176px; flex: none;
+  border-radius: var(--r-field); border: 1px solid var(--border); background: #fff;
+}
+.devices-connect-text { flex: 1; min-width: 0; }
+.devices-connect-text ol { margin: 6px 0 0; padding-left: 18px; }
+.devices-connect-text li { font: 400 12.5px/1.55 var(--font-ui); color: var(--text2); margin-bottom: 6px; }
+.devices-connect-text .mono { font: 500 12px var(--font-mono); color: var(--accent); }
+.devices-addr { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.devices-addr .k { font: 500 11px var(--font-ui); color: var(--muted); }
+.warn-text { color: var(--c-amber) !important; }
+.devices-list { display: flex; flex-direction: column; }
+.devices-row {
+  display: flex; align-items: center; gap: 14px;
+  padding: 11px 0; border-top: 1px solid var(--border);
+}
+.devices-row:first-child { border-top: none; padding-top: 2px; }
+.devices-main { flex: 1; min-width: 0; }
+.devices-name {
+  display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  font: 500 12.5px var(--font-ui); color: var(--text);
+}
+.devices-tag {
+  font: 600 10.5px var(--font-ui);
+  padding: 2px 8px; border-radius: var(--r-pill); flex: none;
+}
+.devices-tag.ok { color: var(--accent); background: rgba(62,181,109,.10); }
+.devices-tag.warn { color: var(--c-amber); background: rgba(192,138,74,.12); }
+.devices-tag.muted { color: var(--muted); background: var(--input); }
+.devices-meta {
+  margin-top: 4px; font: 400 11.5px var(--font-mono); color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.devices-actions { display: flex; gap: 7px; flex: none; }
+.devices-actions .btn-neutral, .devices-actions .btn-primary { padding: 6px 11px; font-size: 12px; }
+
 /* The window is in the background: no cosmetic animation (see App.tsx). */
 html.app-background *,
 html.app-background *::before,

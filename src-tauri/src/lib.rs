@@ -5,6 +5,7 @@
 pub mod analysis;
 pub mod commands;
 pub mod crash;
+pub mod devices;
 pub mod efficiency;
 pub mod export;
 pub mod launch;
@@ -400,6 +401,17 @@ pub fn run() {
             commands::passthrough_host,
             commands::get_routing,
             commands::set_routing,
+            devices::lan_status,
+            devices::set_lan_mode,
+            devices::set_lan_device,
+            devices::forget_lan_device,
+            devices::qr_svg,
+            devices::android_status,
+            devices::android_route,
+            devices::android_unroute,
+            devices::android_push_cert,
+            devices::ios_simulators,
+            devices::ios_simulator_install_cert,
             launch::launch_app,
             launch::open_proxied_terminal,
             commands::write_file,
@@ -488,6 +500,8 @@ pub fn run() {
                 // outside the async runtime, so blocking here is allowed.
                 let _guard = st.sysproxy_lock.blocking_lock();
                 release_system_proxy(&st, "quit");
+                // Same reason, for Android devices pointed here over adb.
+                devices::restore_android(&st);
             }
         });
 
