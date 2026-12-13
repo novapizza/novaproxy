@@ -539,6 +539,8 @@ impl HttpHandler for NovaHandler {
         }
         let peer = ctx.client_addr.ip().to_canonical();
         let lan = self.shared.lan.clone();
+        // Before the check: a revocation while connecting below must count.
+        let mark = lan.mark();
         if !lan.is_allowed(peer) {
             return Err(Error::new(ErrorKind::PermissionDenied, "this device is not allowed to use NovaProxy"));
         }
@@ -547,7 +549,11 @@ impl HttpHandler for NovaHandler {
             Some(proxy) => crate::upstream::connect_via(&proxy, authority.as_str()).await?,
             None => tokio::net::TcpStream::connect(authority.as_str()).await?,
         };
-        Ok(if peer.is_loopback() { Box::new(stream) } else { Box::new(crate::lan::Revocable::new(stream, lan, peer)) })
+        Ok(if peer.is_loopback() {
+            Box::new(stream)
+        } else {
+            Box::new(crate::lan::Revocable::new(stream, lan, peer, mark))
+        })
     }
 
     async fn handle_error(

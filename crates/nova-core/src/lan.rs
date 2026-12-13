@@ -67,7 +67,13 @@ impl LanAccess {
     }
 
     fn revoked(&self) {
-        self.revocations.fetch_add(1, Ordering::Relaxed);
+        self.revocations.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The revocation count, read before an access check so that anything
+    /// revoked after the check is still seen (see [`Revocable::new`]).
+    pub fn mark(&self) -> u64 {
+        self.revocations.load(Ordering::SeqCst)
     }
 
     /// Whether `ip` may still use the proxy, without recording a request.
@@ -188,13 +194,15 @@ pub struct Revocable<S> {
 }
 
 impl<S> Revocable<S> {
-    pub fn new(inner: S, lan: Arc<LanAccess>, peer: IpAddr) -> Self {
-        let seen = lan.revocations.load(Ordering::Relaxed);
-        Self { inner, lan, peer, seen }
+    /// `mark` is [`LanAccess::mark`] read *before* the access check that let
+    /// this connection open. Taken any later, a device revoked while the
+    /// connection was being made would keep it.
+    pub fn new(inner: S, lan: Arc<LanAccess>, peer: IpAddr, mark: u64) -> Self {
+        Self { inner, lan, peer, seen: mark }
     }
 
     fn check(&mut self) -> std::io::Result<()> {
-        let now = self.lan.revocations.load(Ordering::Relaxed);
+        let now = self.lan.mark();
         if now == self.seen {
             return Ok(());
         }
@@ -444,7 +452,7 @@ mod tests {
         lan.set_state(phone, LanAccessState::Allowed);
 
         let (a, mut b) = tokio::io::duplex(64);
-        let mut tunnel = Revocable::new(a, lan.clone(), phone);
+        let mut tunnel = Revocable::new(a, lan.clone(), phone, lan.mark());
         tunnel.write_all(b"one").await.unwrap();
         let mut buf = [0u8; 3];
         b.read_exact(&mut buf).await.unwrap();
@@ -460,6 +468,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn access_revoked_while_the_connection_was_opening_still_counts() {
+        use tokio::io::AsyncWriteExt;
+        let lan = Arc::new(LanAccess::new());
+        lan.set_enabled(true);
+        let phone = ip("192.168.1.20");
+        lan.check(phone, None);
+        lan.set_state(phone, LanAccessState::Allowed);
+        // Checked and allowed; blocked while the upstream connection opens.
+        let mark = lan.mark();
+        assert!(lan.is_allowed(phone));
+        lan.set_state(phone, LanAccessState::Blocked);
+        let (a, _b) = tokio::io::duplex(64);
+        let mut tunnel = Revocable::new(a, lan.clone(), phone, mark);
+        assert!(tunnel.write_all(b"x").await.is_err());
+    }
+
+    #[tokio::test]
     async fn turning_lan_mode_off_stops_every_device_tunnel() {
         use tokio::io::AsyncWriteExt;
         let lan = Arc::new(LanAccess::new());
@@ -468,7 +493,7 @@ mod tests {
         lan.check(phone, None);
         lan.set_state(phone, LanAccessState::Allowed);
         let (a, _b) = tokio::io::duplex(64);
-        let mut tunnel = Revocable::new(a, lan.clone(), phone);
+        let mut tunnel = Revocable::new(a, lan.clone(), phone, lan.mark());
         lan.set_enabled(false);
         assert!(tunnel.write_all(b"x").await.is_err());
     }
