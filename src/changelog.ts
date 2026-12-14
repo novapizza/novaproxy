@@ -19,6 +19,19 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "0.11.0",
+    date: "2026-12-14",
+    added: [
+      "Mobile devices (Settings › Devices): turn on LAN mode to capture phones and tablets on your network. Each new device waits until you allow it in the app; blocking it, forgetting it or turning LAN mode off cuts its connections at once.",
+      "Device setup page: scan the QR code, or open http://nova.proxy on the device, to download NovaProxy's certificate (including an iOS profile) with step-by-step instructions.",
+      "Android: set up an emulator or a USB-connected phone over adb in one click. The proxy is restored when NovaProxy quits.",
+      "iOS Simulator (macOS): install NovaProxy's certificate in running simulators.",
+    ],
+    fixed: [
+      "If NovaProxy's port is already in use, starting the proxy now reports it instead of appearing to run.",
+    ],
+  },
+  {
     version: "0.10.0",
     date: "2026-12-12",
     added: [
