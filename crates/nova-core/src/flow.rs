@@ -7,11 +7,14 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nova_proto::{BodyPreview, Edits, Flow, FlowState, Header, NetworkConditions, Rule, TlsScope, WsMessage};
+use nova_proto::{
+    BodyPreview, Edits, FaultSettings, Flow, FlowState, Header, NetworkConditions, Rule, TlsScope, WsMessage,
+};
 
 use crate::bodystore::BodyStore;
 use crate::breakpoint::Breakpoints;
 use crate::flowstore::FlowStore;
+use crate::rules::RuleHits;
 use crate::scripting::ScriptEngine;
 use crate::timing::ConnectLog;
 use crate::EngineHooks;
@@ -98,6 +101,10 @@ pub struct Shared {
     pub lan: Arc<crate::lan::LanAccess>,
     /// The device setup page's content; `None` serves no page (tests).
     pub setup: Option<crate::setup::SetupInfo>,
+    /// Per-rule action counts (see [`crate::EngineHooks::hits`]).
+    pub hits: Arc<RuleHits>,
+    /// Fault rule settings (see [`crate::EngineHooks::fault`]).
+    pub fault: Arc<RwLock<FaultSettings>>,
 }
 
 impl Shared {
@@ -121,6 +128,8 @@ impl Shared {
             routing: hooks.routing,
             lan: hooks.lan,
             setup: None,
+            hits: hooks.hits,
+            fault: hooks.fault,
         }
     }
 
