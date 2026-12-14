@@ -61,10 +61,12 @@ impl TlsFailures {
         Self::default()
     }
 
-    /// A decrypted request arrived, so its app accepted our certificate.
-    pub fn record_success(&self, process: Option<&str>) {
+    /// A decrypted request arrived, so its client accepted our certificate.
+    /// `client` is the key [`crate::source::client_of`] gives: an app's name,
+    /// or a device's id.
+    pub fn record_success(&self, client: Option<&str>) {
         self.any_trusting.store(true, Ordering::Relaxed);
-        if let Some(name) = process {
+        if let Some(name) = client {
             let mut inner = self.inner.lock().unwrap();
             if !inner.trusting.contains(name) {
                 inner.trusting.insert(name.to_string());
@@ -72,16 +74,26 @@ impl TlsFailures {
         }
     }
 
-    /// Record a failed handshake. `learn` is whether automatic passthrough is
-    /// on. Returns whether the host is now tunneled.
-    pub fn record_failure(&self, host: &str, port: u16, process: Option<&str>, err: &io::Error, learn: bool) -> bool {
+    /// Record a failed handshake. `client` is `(key, label)` from
+    /// [`crate::source::client_of`]: trust is looked up by key, the label is
+    /// what the list shows. `learn` is whether automatic passthrough is on.
+    /// Returns whether the host is now tunneled.
+    pub fn record_failure(
+        &self,
+        host: &str,
+        port: u16,
+        client: Option<(&str, &str)>,
+        err: &io::Error,
+        learn: bool,
+    ) -> bool {
+        let process = client.map(|(_, label)| label);
         let host = host.to_ascii_lowercase();
         let kind = classify(err);
         let now = now_ms();
         let any_trusting = self.any_trusting.load(Ordering::Relaxed);
         let mut inner = self.inner.lock().unwrap();
-        let app_trusts = match process {
-            Some(name) => inner.trusting.contains(name),
+        let app_trusts = match client {
+            Some((key, _)) => inner.trusting.contains(key),
             None => any_trusting,
         };
 
@@ -248,7 +260,13 @@ mod tests {
     fn a_trusting_app_rejecting_a_certificate_is_pinning_and_is_learned() {
         let f = TlsFailures::new();
         f.record_success(Some("Slack"));
-        assert!(f.record_failure("api.pinned.com", 443, Some("Slack"), &alert(AlertDescription::UnknownCA), true));
+        assert!(f.record_failure(
+            "api.pinned.com",
+            443,
+            Some(("Slack", "Slack")),
+            &alert(AlertDescription::UnknownCA),
+            true
+        ));
         assert!(f.is_learned("api.pinned.com"));
         assert!(f.is_learned("API.Pinned.com"), "hosts compare case-insensitively");
         let entry = &f.list()[0];
@@ -263,7 +281,7 @@ mod tests {
         let f = TlsFailures::new();
         f.record_success(Some("Chrome"));
         for host in ["a.com", "b.com", "c.com"] {
-            assert!(!f.record_failure(host, 443, Some("curl"), &alert(AlertDescription::UnknownCA), true));
+            assert!(!f.record_failure(host, 443, Some(("curl", "curl")), &alert(AlertDescription::UnknownCA), true));
         }
         assert!(!f.is_learned("a.com"));
         assert_eq!(f.list().len(), 3);
@@ -282,8 +300,8 @@ mod tests {
     fn a_single_hangup_is_not_enough_but_a_second_is() {
         let f = TlsFailures::new();
         f.record_success(Some("App"));
-        assert!(!f.record_failure("h.com", 443, Some("App"), &eof(), true));
-        assert!(f.record_failure("h.com", 443, Some("App"), &eof(), true));
+        assert!(!f.record_failure("h.com", 443, Some(("App", "App")), &eof(), true));
+        assert!(f.record_failure("h.com", 443, Some(("App", "App")), &eof(), true));
         assert_eq!(f.list()[0].count, 2);
     }
 
@@ -292,9 +310,15 @@ mod tests {
         let f = TlsFailures::new();
         f.record_success(Some("App"));
         for _ in 0..3 {
-            assert!(!f.record_failure("o.com", 443, Some("App"), &alert(AlertDescription::HandshakeFailure), true));
+            assert!(!f.record_failure(
+                "o.com",
+                443,
+                Some(("App", "App")),
+                &alert(AlertDescription::HandshakeFailure),
+                true
+            ));
         }
-        assert!(!f.record_failure("p.com", 443, Some("App"), &alert(AlertDescription::UnknownCA), false));
+        assert!(!f.record_failure("p.com", 443, Some(("App", "App")), &alert(AlertDescription::UnknownCA), false));
         assert!(!f.is_learned("o.com") && !f.is_learned("p.com"));
     }
 
@@ -303,7 +327,7 @@ mod tests {
         let f = TlsFailures::new();
         f.record_success(Some("App"));
         for host in ["a.apple.com", "b.apple.com", "c.example.com"] {
-            f.record_failure(host, 443, Some("App"), &alert(AlertDescription::UnknownCA), true);
+            f.record_failure(host, 443, Some(("App", "App")), &alert(AlertDescription::UnknownCA), true);
         }
         f.retain_unexcluded(&["*.apple.com".to_string()]);
         assert_eq!(f.list().len(), 1);
@@ -311,11 +335,11 @@ mod tests {
         f.forget("c.example.com");
         assert!(f.list().is_empty() && !f.is_learned("c.example.com"));
 
-        f.record_failure("d.com", 443, Some("App"), &alert(AlertDescription::UnknownCA), true);
+        f.record_failure("d.com", 443, Some(("App", "App")), &alert(AlertDescription::UnknownCA), true);
         f.clear();
         assert!(f.list().is_empty());
         // Trust has to be shown again after a clear.
-        assert!(!f.record_failure("e.com", 443, Some("App"), &alert(AlertDescription::UnknownCA), true));
+        assert!(!f.record_failure("e.com", 443, Some(("App", "App")), &alert(AlertDescription::UnknownCA), true));
     }
 
     #[test]
@@ -325,5 +349,23 @@ mod tests {
             f.record_failure(&format!("h{i}.com"), 443, None, &eof(), false);
         }
         assert_eq!(f.list().len(), MAX_ENTRIES);
+    }
+
+    #[test]
+    fn a_device_without_the_certificate_learns_nothing_from_another_that_has_it() {
+        // This computer's browser trusts the root; a phone that has not
+        // installed it yet fails every handshake. Its failures must not be
+        // read as pinning, or every host it touches would stop being decrypted.
+        let f = TlsFailures::new();
+        f.record_success(Some("Google Chrome"));
+        let phone = Some(("lan:192.168.1.20", "iPhone · 192.168.1.20"));
+        assert!(!f.record_failure("api.shop.dev", 443, phone, &alert(AlertDescription::UnknownCA), true));
+        assert!(!f.is_learned("api.shop.dev"));
+        let listed = f.list();
+        assert_eq!(listed[0].process.as_deref(), Some("iPhone · 192.168.1.20"));
+        assert!(listed[0].app_untrusting);
+        // Once the phone has completed a handshake, its rejections count.
+        f.record_success(Some("lan:192.168.1.20"));
+        assert!(f.record_failure("pinned.shop.dev", 443, phone, &alert(AlertDescription::UnknownCA), true));
     }
 }

@@ -17,6 +17,7 @@ import {
   type InsightRule,
 } from "./api";
 import type { Insight } from "./bindings/Insight";
+import type { ProxyStatus } from "./bindings/ProxyStatus";
 import {
   INITIAL_UPDATE_STATE,
   afterCheck,
@@ -59,7 +60,7 @@ import { WhatsNewDialog } from "./WhatsNewDialog";
 import { shouldShowWhatsNew } from "./changelog";
 import { formatChord, shortcut } from "./shortcuts";
 import { trustHint, trustLabel } from "./trust";
-import { launchDecision } from "./onboarding";
+import { launchDecision, stepState, visibleSteps } from "./onboarding";
 import { Coachmark, OnboardingWizard, type CoachTarget } from "./Walkthrough";
 import { loadPrefs, savePrefs, type Prefs } from "./prefs";
 import { InsightsSection } from "./InsightsSection";
@@ -200,17 +201,13 @@ export function App() {
   const [routing, setRouting] = useState<Routing | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // The tab Settings opens on: General, unless a device asked to connect.
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("capture");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   /** What's New, open; `since` is the version that ran before an update. */
   const [whatsNew, setWhatsNew] = useState<{ since: string | null } | null>(null);
   const [mcp, setMcp] = useState<McpStatus | null>(null);
   const [helper, setHelper] = useState<HelperStatus | null>(null);
   const [update, setUpdate] = useState<UpdateState>(INITIAL_UPDATE_STATE);
-  // True when Settings was opened *for* the Updates card — from the menu item,
-  // which is otherwise a click that appears to do nothing, because the card sits
-  // below three others. Reset when Settings is opened the ordinary way.
-  const [revealUpdates, setRevealUpdates] = useState(false);
   const [restoreHidden, setRestoreHidden] = useState(false);
   /**
    * The latest anti-pattern report (see `src/insights.ts`). Read from the engine
@@ -528,8 +525,8 @@ export function App() {
     let cancelled = false;
     void api
       .onMenuCheckUpdates(() => {
+        setSettingsTab("updates");
         setSettingsOpen(true);
-        setRevealUpdates(true);
         void checkForUpdates();
       })
       .then((off) => (cancelled ? off() : (unlisten = off)))
@@ -746,7 +743,7 @@ export function App() {
      lives in a single place instead of at every click that reaches it. Only
      fixed identifiers are ever passed; see `api.trackUi`. */
   const goSection = (id: Section) => { setSection(id); api.trackUi("ui.section", id); };
-  const openSettings = () => { setSettingsOpen(true); setRevealUpdates(false); api.trackUi("ui.settings.open"); };
+  const openSettings = () => { setSettingsOpen(true); api.trackUi("ui.settings.open"); };
   const openOnboarding = () => { setOnboardingOpen(true); api.trackUi("ui.onboarding", "open"); };
 
   const openPalette = () => { setPaletteOpen(true); setPaletteQuery(""); setPalIndex(0); api.trackUi("ui.palette.open"); };
@@ -1134,7 +1131,7 @@ export function App() {
               }}
             />
           )}
-          {section === "rules" && <RulesSection rules={rules} saveRules={saveRules} showToast={showToast} />}
+          {section === "rules" && <RulesSection rules={rules} saveRules={saveRules} net={net} setNet={saveNet} showToast={showToast} />}
           {section === "break" && <BreakSection armed={bpArmed} onArm={armBreakpoint} />}
           {section === "scripts" && (
             <ScriptsSection
@@ -1239,17 +1236,17 @@ export function App() {
       {/* settings modal */}
       {settingsOpen && (
         <SettingsModal
-          port={proxy.port ?? 9090} proxyRunning={proxy.running} ca={ca}
-          net={net} setNet={saveNet}
+          port={proxy.port ?? 9090} proxy={proxy} recording={recording} flowCount={flows.length} ca={ca}
           mcp={mcp} setMcp={setMcp}
           helper={helper} setHelper={setHelper}
           update={update} setUpdate={setUpdate}
-          onCheckUpdates={checkForUpdates} revealUpdates={revealUpdates}
+          onCheckUpdates={checkForUpdates}
           prefs={prefs} setPrefs={setPrefs}
           showToast={showToast}
           onRoutingSaved={setRouting}
           initialTab={settingsTab}
-          onClose={() => { setSettingsOpen(false); setSettingsTab("general"); }}
+          onOpenRules={() => { setSettingsOpen(false); setSettingsTab("capture"); setSection("rules"); }}
+          onClose={() => { setSettingsOpen(false); setSettingsTab("capture"); }}
           onWalkthrough={() => { setSettingsOpen(false); setCoach(null); openOnboarding(); }}
         />
       )}
@@ -1632,26 +1629,33 @@ function TlsScopeCard({ showToast, version }: { showToast: ShowToast; version: n
 
 /* ------------------------------ settings modal ------------------------------ */
 
-type SettingsTab = "general" | "network" | "devices" | "mcp" | "setup";
+export type SettingsTab = "setup" | "capture" | "devices" | "routing" | "mcp" | "privacy" | "updates";
 
-const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
-  { id: "general", label: "General" },
-  { id: "network", label: "Network" },
-  { id: "devices", label: "Devices" },
-  { id: "mcp", label: "MCP" },
-  { id: "setup", label: "Getting started" },
+/**
+ * The pages, in the order a new install meets them: setup first, then how this
+ * Mac's traffic gets here, other devices, where it goes on to, and the agent
+ * endpoint. Preferences about the app itself sit apart at the bottom.
+ */
+const SETTINGS_TABS: { id: SettingsTab; label: string; icon: IconName; lede: string; app?: boolean }[] = [
+  { id: "setup", label: "Getting started", icon: "play", lede: "Everything a new install needs, and where it stands on this machine." },
+  { id: "capture", label: "Capture", icon: "laptop", lede: "How traffic from this computer reaches NovaProxy: the system proxy, the helper that sets it, and apps that ignore it." },
+  { id: "devices", label: "Devices", icon: "smartphone", lede: "Phones, tablets, emulators and simulators sending their traffic here." },
+  { id: "routing", label: "Routing", icon: "git-branch", lede: "Where NovaProxy sends traffic on to, and which hosts skip it." },
+  { id: "mcp", label: "MCP", icon: "plug", lede: "Let Claude and other MCP clients read what NovaProxy captured." },
+  { id: "privacy", label: "Flows and privacy", icon: "shield-check", lede: "How the flows table behaves, and what leaves NovaProxy in exports and to AI clients.", app: true },
+  { id: "updates", label: "Updates", icon: "download", lede: "New versions of NovaProxy.", app: true },
 ];
 
 function SettingsModal({
-  port, proxyRunning, ca, net, setNet, mcp, setMcp,
-  helper, setHelper, update, setUpdate, onCheckUpdates, revealUpdates,
-  prefs, setPrefs, showToast, onRoutingSaved, initialTab, onClose, onWalkthrough,
+  port, proxy, recording, flowCount, ca, mcp, setMcp,
+  helper, setHelper, update, setUpdate, onCheckUpdates,
+  prefs, setPrefs, showToast, onRoutingSaved, onOpenRules, initialTab, onClose, onWalkthrough,
 }: {
   port: number;
-  proxyRunning: boolean;
+  proxy: ProxyStatus;
+  recording: boolean;
+  flowCount: number;
   ca: CaStatus | null;
-  net: NetworkConditions;
-  setNet: (n: NetworkConditions) => void;
   mcp: McpStatus | null;
   setMcp: (m: McpStatus) => void;
   helper: HelperStatus | null;
@@ -1660,145 +1664,147 @@ function SettingsModal({
   setUpdate: (u: UpdateState) => void;
   /** Run a check on demand; owned by App so the menu can run the same one. */
   onCheckUpdates: () => Promise<void>;
-  /** Settings was opened for the Updates card — scroll it into view. */
-  revealUpdates: boolean;
   prefs: Prefs;
   setPrefs: (p: Prefs) => void;
   showToast: ShowToast;
   /** The upstream proxy or bypass list was saved; the status bar shows it. */
   onRoutingSaved: (r: Routing) => void;
+  /** Network conditions live with the rules now; closes Settings on the way. */
+  onOpenRules: () => void;
   initialTab: SettingsTab;
   onClose: () => void;
   /** Re-open the first-run walkthrough; closes Settings on the way. */
   onWalkthrough: () => void;
 }) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const page = SETTINGS_TABS.find((t) => t.id === tab) ?? SETTINGS_TABS[0];
+  const steps = visibleSteps(helper);
+  const statuses = { helper, ca, proxy, recording, flowCount };
+  const setupDone = steps.filter((s) => stepState(s.id, statuses).done).length;
+
+  const badge = (id: SettingsTab): { text: string; cls: string } | null => {
+    if (id === "setup") return { text: `${setupDone}/${steps.length}`, cls: setupDone === steps.length ? "ok" : "warn" };
+    if (id === "updates" && update.phase === "available") return { text: update.status?.version ?? "New", cls: "ok" };
+    return null;
+  };
+  const live = (id: SettingsTab) =>
+    (id === "capture" && proxy.system_proxy) || (id === "mcp" && !!mcp?.running);
+
+  const navItem = (t: (typeof SETTINGS_TABS)[number]) => {
+    const b = badge(t.id);
+    return (
+      <button
+        key={t.id}
+        type="button"
+        className={`snav ${tab === t.id ? "active" : ""}`}
+        aria-current={tab === t.id ? "page" : undefined}
+        onClick={() => setTab(t.id)}
+      >
+        <Icon name={t.icon} size={16} />
+        <span className="snav-label">{t.label}</span>
+        {b && <span className={`snav-badge ${b.cls}`}>{b.text}</span>}
+        {!b && live(t.id) && <span className="snav-live" title="On" />}
+      </button>
+    );
+  };
+
   return (
     <>
       <div className="scrim modal-scrim" onClick={onClose}>
-        <div className="modal" onClick={(e) => e.stopPropagation()}>
-          <div className="modal-head">
+        <div className="modal settings" role="dialog" aria-label="Settings" onClick={(e) => e.stopPropagation()}>
+          <nav className="settings-nav" aria-label="Settings sections">
             <h2>Settings</h2>
-            <span className="modal-x" title="Close" onClick={onClose}><Icon name="x" size={16} /></span>
-          </div>
-          <div className="modal-tabs">
-            {SETTINGS_TABS.map((t) => (
-              <div
-                key={t.id}
-                className={`mtab ${tab === t.id ? "active" : ""}`}
-                onClick={() => setTab(t.id)}
-              >
-                {t.label}
-              </div>
-            ))}
-          </div>
-          <div className="modal-body">
-          {tab === "general" && (
-            <GeneralTab
-              prefs={prefs} setPrefs={setPrefs}
-              helper={helper} setHelper={setHelper}
-              update={update} setUpdate={setUpdate}
-              onCheckUpdates={onCheckUpdates} revealUpdates={revealUpdates}
-              showToast={showToast}
-            />
-          )}
+            {SETTINGS_TABS.filter((t) => !t.app).map(navItem)}
+            <div className="snav-group">App</div>
+            {SETTINGS_TABS.filter((t) => t.app).map(navItem)}
+            <span className="spacer" />
+            <div className="snav-foot">127.0.0.1:{port}</div>
+          </nav>
 
-          {tab === "network" && (<>
-            <RoutingSettings showToast={showToast} onSaved={onRoutingSaved} />
-
-            <h3>HTTP/3 (QUIC)</h3>
-            <div className="field-group">
-              <div
-                className={`switch ${prefs.keepOnTcp ? "on" : ""}`}
-                onClick={() => {
-                  const on = !prefs.keepOnTcp;
-                  setPrefs({ ...prefs, keepOnTcp: on });
-                  api.setKeepOnTcp(on).catch((e) => showToast(String(e), { kind: "error" }));
-                }}
-              >
-                <span className="knob" />
+          <div className="settings-main">
+            <div className="settings-head">
+              <div className="settings-title">
+                <h2>{page.label}</h2>
+                <p>{page.lede}</p>
               </div>
-              <span style={{ color: "var(--text2)" }}>Keep apps on TCP</span>
+              <span className="modal-x" title="Close" onClick={onClose}><Icon name="x" size={16} /></span>
             </div>
-            <p>
-              HTTP/3 runs over UDP (QUIC), which a proxy never sees. Browsers don&apos;t use it through
-              a proxy, but servers advertise it in the <code>Alt-Svc</code> header, and an app that
-              learns a host speaks HTTP/3 can later connect to it directly — and vanish from the
-              capture. With this on, NovaProxy removes those advertisements on the way back; the
-              Inspector still shows the header as the server sent it. Apps that ignore the system
-              proxy altogether are not affected either way.
-            </p>
 
-            <h3>Network conditions</h3>
-            <div className="field-group">
-              <div
-                className={`switch ${net.enabled ? "on" : ""}`}
-                onClick={() => setNet({ ...net, enabled: !net.enabled })}
-              >
-                <span className="knob" />
-              </div>
-              <span style={{ color: "var(--text2)" }}>
-                {net.enabled ? "Throttling active" : "Throttling off"}
-              </span>
-            </div>
-            <div className="net-grid">
-              <label className="net-field">
-                <span className="k">Latency (ms)</span>
-                <input
-                  className="rule-input"
-                  type="number"
-                  min={0}
-                  value={net.latency_ms}
-                  onChange={(e) => setNet({ ...net, latency_ms: Math.max(0, +e.target.value || 0) })}
+            <div className="modal-body" key={tab}>
+              {tab === "setup" && (<>
+                <h3>Checklist</h3>
+                <div className="setup-list">
+                  {steps.map((s) => {
+                    const st = stepState(s.id, statuses);
+                    return (
+                      <div className="setup-step" key={s.id}>
+                        <span className={`setup-dot ${st.done ? "done" : ""}`}>
+                          <Icon name={st.done ? "check" : s.icon} size={12} />
+                        </span>
+                        <div className="setup-text">
+                          <span className="setup-title">{s.title}</span>
+                          <span className="setup-note">{st.note ?? s.blurb}</span>
+                        </div>
+                        <span className={`setup-tag ${st.done ? "ok" : ""}`}>{st.done ? "Done" : "To do"}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="cert-actions">
+                  <div className="btn-primary" onClick={onWalkthrough}>
+                    <Icon name="play" />{setupDone === steps.length ? "Run the walkthrough again" : "Run the walkthrough"}
+                  </div>
+                </div>
+
+                <h3>Try it from a terminal</h3>
+                <CodeSnippet text={`curl -x http://127.0.0.1:${port} https://example.com`} />
+              </>)}
+
+              {tab === "capture" && (
+                <CaptureTab
+                  port={port} proxyRunning={proxy.running} ca={ca}
+                  prefs={prefs} setPrefs={setPrefs}
+                  helper={helper} setHelper={setHelper}
+                  showToast={showToast}
                 />
-              </label>
-              <label className="net-field">
-                <span className="k">Downlink (kbps, 0 = ∞)</span>
-                <input
-                  className="rule-input"
-                  type="number"
-                  min={0}
-                  value={net.down_kbps}
-                  onChange={(e) => setNet({ ...net, down_kbps: Math.max(0, +e.target.value || 0) })}
+              )}
+
+              {tab === "devices" && (
+                <DevicesSettings port={port} proxyRunning={proxy.running} showToast={showToast} />
+              )}
+
+              {tab === "routing" && (<>
+                <RoutingSettings showToast={showToast} onSaved={onRoutingSaved} />
+                <div className="settings-pointer">
+                  <Icon name="info" size={15} />
+                  <span>Network conditions (latency, bandwidth) are under Rules, next to the Fault rules they are used with.</span>
+                  <div className="btn-neutral" onClick={onOpenRules}>Open Rules</div>
+                </div>
+              </>)}
+
+              {tab === "mcp" && (<>
+                <h3>MCP server</h3>
+                <McpCard mcp={mcp} setMcp={setMcp} showToast={showToast} />
+                <div className="settings-pointer">
+                  <Icon name="shield-check" size={15} />
+                  <span>What MCP clients may see (credentials) is under Flows and privacy.</span>
+                  <div className="btn-neutral" onClick={() => setTab("privacy")}>Open</div>
+                </div>
+              </>)}
+
+              {tab === "privacy" && (
+                <PrivacyTab prefs={prefs} setPrefs={setPrefs} mcp={mcp} setMcp={setMcp} showToast={showToast} />
+              )}
+
+              {tab === "updates" && (
+                <UpdateCard
+                  update={update} setUpdate={setUpdate}
+                  onCheck={onCheckUpdates}
+                  prefs={prefs} setPrefs={setPrefs}
+                  showToast={showToast}
                 />
-              </label>
+              )}
             </div>
-          </>)}
-
-          {tab === "devices" && (
-            <DevicesSettings port={port} proxyRunning={proxyRunning} showToast={showToast} />
-          )}
-
-          {tab === "mcp" && (<>
-            <h3>MCP server</h3>
-            <McpCard mcp={mcp} setMcp={setMcp} showToast={showToast} />
-          </>)}
-
-          {tab === "setup" && (<>
-            <h3>Guided setup</h3>
-            <p>
-              The four things a new install needs — the privileged helper, a trusted root
-              certificate, the system proxy, and a first captured request — in order.
-            </p>
-            <div className="cert-actions">
-              <div className="btn-primary" onClick={onWalkthrough}>
-                <Icon name="play" />Run the walkthrough
-              </div>
-            </div>
-
-            <h3>1. Route traffic through the proxy</h3>
-            <CodeSnippet text={`curl -x http://127.0.0.1:${port} https://example.com`} />
-
-            <h3>2. Trust the root certificate</h3>
-            <p>Open the Certs panel and click “Install &amp; trust” so HTTPS decrypts cleanly.</p>
-            <CodeSnippet
-              text={`export HTTP_PROXY=http://127.0.0.1:${port}
-export HTTPS_PROXY=http://127.0.0.1:${port}
-export NODE_EXTRA_CA_CERTS="${ca?.cert_path ?? "<ca.pem path>"}"`}
-            />
-
-            <LaunchCard running={proxyRunning} showToast={showToast} />
-          </>)}
           </div>
         </div>
       </div>
@@ -1806,74 +1812,53 @@ export NODE_EXTRA_CA_CERTS="${ca?.cert_path ?? "<ca.pem path>"}"`}
   );
 }
 
+/** A switch on the right of a labelled preference row. */
+function PrefSwitch({ on, label, onChange }: { on: boolean; label: string; onChange: () => void }) {
+  return (
+    <span
+      className={`switch sm ${on ? "on" : ""}`}
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      onClick={onChange}
+    >
+      <span className="knob" />
+    </span>
+  );
+}
+
 /**
- * The defaults a session starts from, plus the one piece of machinery that
- * decides whether changing the system proxy costs a password.
+ * Everything about traffic from this computer: whether the OS points at
+ * NovaProxy, the helper that makes that silent, QUIC, and the apps that ignore
+ * the system proxy altogether.
  */
-function GeneralTab({
-  prefs, setPrefs, helper, setHelper, update, setUpdate,
-  onCheckUpdates, revealUpdates, showToast,
+function CaptureTab({
+  port, proxyRunning, ca, prefs, setPrefs, helper, setHelper, showToast,
 }: {
+  port: number;
+  proxyRunning: boolean;
+  ca: CaStatus | null;
   prefs: Prefs;
   setPrefs: (p: Prefs) => void;
   helper: HelperStatus | null;
   setHelper: (h: HelperStatus) => void;
-  update: UpdateState;
-  setUpdate: (u: UpdateState) => void;
-  onCheckUpdates: () => Promise<void>;
-  revealUpdates: boolean;
   showToast: ShowToast;
 }) {
   return (
     <>
-      <h3>Flows table</h3>
-      <div className="pref-row">
-        <span className="k">Follow the tail</span>
-        <span
-          className={`switch sm ${prefs.autoSelect ? "on" : ""}`}
-          onClick={() => setPrefs({ ...prefs, autoSelect: !prefs.autoSelect })}
-        >
-          <span className="knob" />
-        </span>
-      </div>
-      <p>
-        Keep the newest row selected as it arrives — the same <b>Auto Select</b> toggle the status
-        bar carries, remembered across launches. Off by default: a selection that moves while you
-        are reading a body is worse than one click.
-      </p>
-
-      <h3>Exports</h3>
-      <div className="pref-row">
-        <span className="k">Hide credentials in HAR</span>
-        <span
-          className={`switch sm ${prefs.redactHar ? "on" : ""}`}
-          onClick={() => setPrefs({ ...prefs, redactHar: !prefs.redactHar })}
-        >
-          <span className="knob" />
-        </span>
-      </div>
-      <p>
-        HAR files get attached to tickets, which is how tokens leak. With this on, authorization
-        headers, cookies, API keys and password or token fields read <code>[redacted]</code>.
-        Saved sessions keep everything, so replays still work when you reopen them.
-      </p>
-
       <h3>System proxy</h3>
       <div className="pref-row">
         <span className="k wide">Turn on when NovaProxy opens</span>
-        <span
-          className={`switch sm ${prefs.systemProxyAtLaunch === "system" ? "on" : ""}`}
-          role="switch"
-          aria-checked={prefs.systemProxyAtLaunch === "system"}
-          onClick={() =>
+        <PrefSwitch
+          on={prefs.systemProxyAtLaunch === "system"}
+          label="Turn on when NovaProxy opens"
+          onChange={() =>
             setPrefs({
               ...prefs,
               systemProxyAtLaunch: prefs.systemProxyAtLaunch === "system" ? "none" : "system",
             })
           }
-        >
-          <span className="knob" />
-        </span>
+        />
       </div>
       <p>
         Off by default: pointing the OS at NovaProxy rewrites a setting the whole machine depends
@@ -1896,14 +1881,11 @@ function GeneralTab({
       </p>
       <div className="pref-row">
         <span className="k wide">Record while the system proxy is on</span>
-        <span
-          className={`switch sm ${prefs.recordingFollowsProxy ? "on" : ""}`}
-          role="switch"
-          aria-checked={prefs.recordingFollowsProxy}
-          onClick={() => setPrefs({ ...prefs, recordingFollowsProxy: !prefs.recordingFollowsProxy })}
-        >
-          <span className="knob" />
-        </span>
+        <PrefSwitch
+          on={prefs.recordingFollowsProxy}
+          label="Record while the system proxy is on"
+          onChange={() => setPrefs({ ...prefs, recordingFollowsProxy: !prefs.recordingFollowsProxy })}
+        />
       </div>
       <p>
         Turning the system proxy on starts recording and turning it off pauses it. Turn this off to
@@ -1912,12 +1894,104 @@ function GeneralTab({
 
       {helper?.supported && <HelperCard helper={helper} setHelper={setHelper} showToast={showToast} />}
 
-      <UpdateCard
-        update={update} setUpdate={setUpdate}
-        onCheck={onCheckUpdates} reveal={revealUpdates}
-        prefs={prefs} setPrefs={setPrefs}
-        showToast={showToast}
+      <h3>HTTP/3 (QUIC)</h3>
+      <div className="pref-row">
+        <span className="k wide">Keep apps on TCP</span>
+        <PrefSwitch
+          on={prefs.keepOnTcp}
+          label="Keep apps on TCP"
+          onChange={() => {
+            const on = !prefs.keepOnTcp;
+            setPrefs({ ...prefs, keepOnTcp: on });
+            api.setKeepOnTcp(on).catch((e) => showToast(String(e), { kind: "error" }));
+          }}
+        />
+      </div>
+      <p>
+        HTTP/3 runs over UDP (QUIC), which a proxy never sees. Servers advertise it in the{" "}
+        <code>Alt-Svc</code> header, and an app that learns a host speaks HTTP/3 can later connect
+        to it directly and vanish from the capture. With this on, NovaProxy removes those
+        advertisements on the way back; the Inspector still shows the header as the server sent it.
+      </p>
+
+      <LaunchCard running={proxyRunning} showToast={showToast} />
+      <p>Or set the environment yourself in a shell you already have open:</p>
+      <CodeSnippet
+        text={`export HTTP_PROXY=http://127.0.0.1:${port}
+export HTTPS_PROXY=http://127.0.0.1:${port}
+export NODE_EXTRA_CA_CERTS="${ca?.cert_path ?? "<ca.pem path>"}"`}
       />
+    </>
+  );
+}
+
+/**
+ * How the table behaves, and every switch that decides whether credentials
+ * leave NovaProxy — in a HAR file or to an MCP client — side by side.
+ */
+function PrivacyTab({
+  prefs, setPrefs, mcp, setMcp, showToast,
+}: {
+  prefs: Prefs;
+  setPrefs: (p: Prefs) => void;
+  mcp: McpStatus | null;
+  setMcp: (m: McpStatus) => void;
+  showToast: ShowToast;
+}) {
+  const [busy, setBusy] = useState(false);
+  const redactMcp = mcp?.redact ?? true;
+  async function toggleMcpRedact() {
+    setBusy(true);
+    try {
+      const next = await api.setMcpRedact(!redactMcp);
+      setMcp(next);
+      showToast(next.redact ? "Credentials hidden from MCP clients" : "MCP clients now see credentials");
+    } catch (e) {
+      showToast(String(e), { kind: "error" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <h3>Flows table</h3>
+      <div className="pref-row">
+        <span className="k wide">Follow the tail</span>
+        <PrefSwitch
+          on={prefs.autoSelect}
+          label="Follow the tail"
+          onChange={() => setPrefs({ ...prefs, autoSelect: !prefs.autoSelect })}
+        />
+      </div>
+      <p>
+        Keep the newest row selected as it arrives — the same <b>Auto Select</b> toggle the status
+        bar carries, remembered across launches. Off by default: a selection that moves while you
+        are reading a body is worse than one click.
+      </p>
+
+      <h3>Credentials</h3>
+      <div className="pref-row">
+        <span className="k wide">Hide credentials in HAR exports</span>
+        <PrefSwitch
+          on={prefs.redactHar}
+          label="Hide credentials in HAR exports"
+          onChange={() => setPrefs({ ...prefs, redactHar: !prefs.redactHar })}
+        />
+      </div>
+      <p>
+        HAR files get attached to tickets, which is how tokens leak. With this on, authorization
+        headers, cookies, API keys and password or token fields read <code>[redacted]</code>.
+        Saved sessions keep everything, so replays still work when you reopen them.
+      </p>
+      <div className="pref-row">
+        <span className="k wide">Hide credentials from MCP clients</span>
+        <PrefSwitch on={redactMcp} label="Hide credentials from MCP clients" onChange={() => !busy && void toggleMcpRedact()} />
+      </div>
+      <p>
+        The same fields read <code>[redacted]</code> in what an AI client sees. Replays still send
+        the real values.
+      </p>
     </>
   );
 }
@@ -2010,27 +2084,17 @@ function HelperCard({
  * the same state.
  */
 function UpdateCard({
-  update, setUpdate, onCheck, reveal, prefs, setPrefs, showToast,
+  update, setUpdate, onCheck, prefs, setPrefs, showToast,
 }: {
   update: UpdateState;
   setUpdate: (u: UpdateState) => void;
   onCheck: () => Promise<void>;
-  /** Settings was opened by the menu item; bring the card to the user's eyes. */
-  reveal: boolean;
   prefs: Prefs;
   setPrefs: (p: Prefs) => void;
   showToast: ShowToast;
 }) {
   const pct = progressPercent(update.progress);
   const acting = !canActOnUpdate(update);
-  const headingRef = useRef<HTMLHeadingElement | null>(null);
-
-  // The card is the last of four in this tab, so opening Settings from the menu
-  // would otherwise land above the fold on the thing that was just asked for.
-  useEffect(() => {
-    if (!reveal) return;
-    headingRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
-  }, [reveal]);
 
   async function install() {
     // A channel rather than a promise chain: the download is the one operation
@@ -2054,7 +2118,7 @@ function UpdateCard({
 
   return (
     <>
-      <h3 ref={headingRef}>Updates</h3>
+      <h3>Status</h3>
       <div className="field-group">
         <span
           className={`dot ${
@@ -2147,8 +2211,6 @@ function McpCard({
   const port = mcp?.port ?? 9091;
   const url = mcp?.url ?? `http://127.0.0.1:${port}/`;
 
-  const redact = mcp?.redact ?? true;
-
   async function run(action: () => Promise<McpStatus>, done: (m: McpStatus) => string) {
     setBusy(true);
     try {
@@ -2164,8 +2226,6 @@ function McpCard({
   const toggle = () =>
     run(() => api.setMcpEnabled(!running, port), (m) => (m.running ? `MCP server listening on ${m.url}` : "MCP server stopped"));
   const rotate = () => run(() => api.rotateMcpToken(), () => "New MCP token issued — update your clients");
-  const toggleRedact = () =>
-    run(() => api.setMcpRedact(!redact), (m) => (m.redact ? "Credentials hidden from MCP clients" : "MCP clients now see credentials"));
 
   return (
     <>
@@ -2191,16 +2251,6 @@ function McpCard({
           </div>
         </>
       )}
-      <div className="field-group">
-        <div className={`switch ${redact ? "on" : ""}`} onClick={() => !busy && void toggleRedact()}>
-          <span className="knob" />
-        </div>
-        <span style={{ color: "var(--text2)" }}>Hide credentials from AI clients</span>
-      </div>
-      <p>
-        Authorization headers, cookies, API keys and password or token fields read{" "}
-        <code>[redacted]</code> in what the client sees. Replays still send the real values.
-      </p>
     </>
   );
 }

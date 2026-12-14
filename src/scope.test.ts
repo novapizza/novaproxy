@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Flow } from "./api";
+import type { Flow, FlowDevice } from "./api";
 import {
   ALL_TRAFFIC,
   buildScopeTree,
@@ -10,6 +10,7 @@ import {
   scopeFromJson,
   scopeKey,
   scopeOf,
+  describeScope,
   type Scope,
 } from "./scope";
 
@@ -181,7 +182,7 @@ describe("buildScopeTree", () => {
   });
 
   it("an empty capture builds an empty tree rather than throwing", () => {
-    expect(buildScopeTree([])).toEqual({ apps: [], domains: [], total: 0 });
+    expect(buildScopeTree([])).toEqual({ devices: [], apps: [], domains: [], total: 0 });
   });
 });
 
@@ -231,5 +232,50 @@ describe("multi-select", () => {
     expect(scopeFromJson({ kind: "set", apps: ["a"], hosts: "x" })).toEqual({ kind: "app", name: "a" });
     expect(scopeFromJson({ kind: "host" })).toBeNull();
     expect(scopeFromJson("nope")).toBeNull();
+  });
+});
+
+describe("devices", () => {
+  const phone = (id: string, name: string, kind: FlowDevice["kind"] = "lan", detail: string | null = "192.168.1.20"): FlowDevice => ({
+    id, name, kind, detail, app_from_ua: true,
+  });
+
+  it("`device` matches one device, and `\"\"` this computer", () => {
+    const here = mkFlow();
+    const iphone = mkFlow({ device: phone("lan:192.168.1.20", "iPhone") });
+    const s: Scope = { kind: "device", id: "lan:192.168.1.20", name: "iPhone" };
+    expect(matchScope(iphone, s)).toBe(true);
+    expect(matchScope(here, s)).toBe(false);
+    expect(matchScope(here, { kind: "device", id: "", name: "" })).toBe(true);
+    expect(matchScope(iphone, { kind: "device", id: "", name: "" })).toBe(false);
+  });
+
+  it("has no Devices section while everything came from this computer", () => {
+    expect(buildScopeTree([mkFlow(), mkFlow()]).devices).toEqual([]);
+    expect(buildScopeTree([]).devices).toEqual([]);
+  });
+
+  it("lists this computer first, then devices busiest first, with the newest name", () => {
+    const tree = buildScopeTree([
+      mkFlow({ device: phone("adb:0A28", "Pixel 7", "android", "0A28") }),
+      mkFlow({ device: phone("lan:192.168.1.20", "Unknown device") }),
+      mkFlow({ device: phone("lan:192.168.1.20", "iPhone") }),
+      mkFlow(),
+    ]);
+    expect(tree.devices.map((d) => [d.id, d.name, d.count])).toEqual([
+      ["", "This computer", 1],
+      ["lan:192.168.1.20", "iPhone", 2],
+      ["adb:0A28", "Pixel 7", 1],
+    ]);
+    expect(tree.devices[0].kind).toBeNull();
+  });
+
+  it("keys, describes and restores a device scope", () => {
+    const s: Scope = { kind: "device", id: "adb:0A28", name: "Pixel 7" };
+    expect(scopeKey(s)).toBe("device:adb:0A28");
+    expect(describeScope(s)).toBe("Pixel 7");
+    expect(describeScope({ kind: "device", id: "", name: "" })).toBe("This computer");
+    expect(scopeFromJson(JSON.parse(JSON.stringify(s)))).toEqual(s);
+    expect(scopeFromJson({ kind: "device", id: 3 })).toBeNull();
   });
 });

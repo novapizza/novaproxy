@@ -107,6 +107,14 @@ function editedBy(f: Flow): string {
 }
 
 /** Facts about one side of the exchange, for its Summary panel. */
+/** `Pixel 7 · USB or emulator over adb · 0A28…` or `This computer`. */
+export function deviceSummary(f: Flow): string {
+  const d = f.device;
+  if (!d) return "This computer";
+  const via = d.kind === "lan" ? "on the network" : "over adb";
+  return [d.name, via, d.detail].filter(Boolean).join(" · ");
+}
+
 export function summaryOf(f: Flow, side: "request" | "response"): Pair[] {
   if (side === "request") {
     return [
@@ -115,9 +123,12 @@ export function summaryOf(f: Flow, side: "request" | "response"): Pair[] {
       { k: "Protocol", v: f.http_version },
       { k: "Scheme", v: f.scheme.toUpperCase() + (f.tunneled ? " · tunneled" : "") },
       { k: "Client", v: f.client_addr },
+      { k: "Device", v: deviceSummary(f) },
       {
         k: "App",
-        v: f.process ? `${f.process}${f.pid != null ? ` (${f.pid})` : ""}` : "unknown",
+        v: f.process
+          ? `${f.process}${f.pid != null ? ` (${f.pid})` : ""}${f.device?.app_from_ua ? " · from the User-Agent" : ""}`
+          : "unknown",
       },
       { k: "Headers", v: String(f.request_headers.length) },
       { k: "Content type", v: headerValue(f.request_headers, "content-type") ?? "—" },

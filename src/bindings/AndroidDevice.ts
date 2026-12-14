@@ -16,4 +16,10 @@ adb_state: string,
 /**
  * The proxy currently set on it (`settings get global http_proxy`), if any.
  */
-proxy: string | null, };
+proxy: string | null, 
+/**
+ * `adb reverse` forwards the proxy's port to this computer. Lost when the
+ * cable comes out or `adb` restarts, which leaves a device whose proxy
+ * points here with no way to reach it.
+ */
+reverse: boolean, };

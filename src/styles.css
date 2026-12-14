@@ -873,6 +873,61 @@ input, textarea, select { font-family: inherit; }
 }
 .code-block .cb-copy:hover { border-color: var(--accent); color: var(--accent-hover); }
 
+/* settings: a wide dialog with its pages listed down the left */
+.modal.settings { width: 1040px; height: min(740px, 86vh); max-height: none; flex-direction: row; }
+.settings-nav {
+  width: 232px; flex: none; display: flex; flex-direction: column; gap: 2px;
+  padding: 18px 12px 14px; background: var(--input); border-right: 1px solid var(--border);
+}
+.settings-nav h2 { font: 600 15px var(--font-ui); color: var(--text); margin: 0 10px 12px; }
+.snav {
+  display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 10px;
+  border: 0; border-radius: var(--r-tag); background: transparent; cursor: pointer; text-align: left;
+  font: 500 12.5px var(--font-ui); color: var(--text2);
+}
+.snav:hover { background: var(--hover); }
+.snav.active { background: rgba(62,181,109,.10); color: var(--accent-hover); box-shadow: inset 0 0 0 1px rgba(62,181,109,.24); }
+.snav:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.snav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.snav-badge { flex: none; padding: 1px 7px; border-radius: var(--r-pill); font: 500 10.5px var(--font-ui); color: var(--muted); background: var(--hover); }
+.snav-badge.ok { color: var(--accent-hover); background: rgba(62,181,109,.12); }
+.snav-badge.warn { color: var(--c-amber); background: rgba(192,138,74,.12); }
+.snav-live { flex: none; width: 7px; height: 7px; border-radius: var(--r-pill); background: var(--accent); }
+.snav-group { padding: 14px 10px 6px; font: 600 10.5px var(--font-ui); letter-spacing: .09em; text-transform: uppercase; color: var(--faint); }
+.snav-foot { padding: 0 10px; font: 400 11px var(--font-mono); color: var(--faint); }
+.settings-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.settings-head { display: flex; align-items: flex-start; gap: 16px; padding: 20px 22px 16px 30px; border-bottom: 1px solid var(--border); flex: none; }
+.settings-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.settings-title h2 { font: 600 17px var(--font-ui); color: var(--text); }
+.settings-title p { font: 400 12.5px/1.5 var(--font-ui); color: var(--muted); }
+.modal.settings .modal-body { flex: 1; min-height: 0; padding: 22px 30px 30px; }
+.modal.settings .modal-body p { max-width: 680px; }
+.settings-pointer {
+  display: flex; align-items: center; gap: 12px; margin: 22px 0 4px; padding: 12px 16px;
+  border: 1px solid var(--border); border-radius: var(--r-card); background: var(--input);
+  font: 400 12.5px var(--font-ui); color: var(--muted);
+}
+.settings-pointer > span { flex: 1; }
+.settings-pointer .btn-neutral { padding: 6px 14px; }
+/* getting started checklist */
+.setup-list { border: 1px solid var(--border); border-radius: var(--r-card); background: var(--card); margin: 4px 0 14px; overflow: hidden; }
+.setup-step { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--border); }
+.setup-step:first-child { border-top: 0; }
+.setup-dot {
+  width: 22px; height: 22px; flex: none; border-radius: var(--r-pill);
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--hover); color: var(--muted);
+}
+.setup-dot.done { background: var(--accent); color: #fff; }
+.setup-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.setup-title { font: 500 13px var(--font-ui); color: var(--text); }
+.setup-note { font: 400 12px/1.5 var(--font-ui); color: var(--muted); }
+.setup-tag { flex: none; padding: 2px 9px; border-radius: var(--r-pill); font: 500 11px var(--font-ui); color: var(--c-amber); background: rgba(192,138,74,.12); }
+.setup-tag.ok { color: var(--accent-hover); background: rgba(62,181,109,.12); }
+/* throttling card on the Rules page */
+.net-conditions .fh-head .switch { margin-left: auto; }
+.net-conditions .net-grid { margin-bottom: 0; }
+
 /* first-run walkthrough — the settings modal shell, one step at a time */
 /* Wider than the settings modal: the pip rail carries four full step names, and
    a truncated "Capture someth…" reads as a bug rather than as a step. */
@@ -1254,6 +1309,11 @@ input, textarea, select { font-family: inherit; }
 .tree-row .appicon { width: 16px; height: 16px; flex: none; border-radius: 4px; }
 .tree-row .app-glyph { display: flex; flex: none; color: var(--faint); }
 .ft-row .c-client .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ft-row .c-client .client-device { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.ft-row .c-client .client-device svg { color: var(--c-green-deep); }
+.ft-row .c-client .client-device .t { flex: none; max-width: 70%; }
+.ft-row .c-client .client-app { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.tree-row .tree-sub { font: 400 11px var(--font-mono); color: var(--faint); }
 
 .ft-row .c-method, .ft-row .c-status { overflow: visible; }
 .ft-row .c-edited { display: flex; align-items: center; gap: 3px; }
@@ -1997,3 +2057,13 @@ input, textarea, select { font-family: inherit; }
 html.app-background *,
 html.app-background *::before,
 html.app-background *::after { animation-play-state: paused !important; }
+
+/* Settings › Devices: Android devices put back after a crash. */
+.devices-recovered {
+  display: flex; align-items: flex-start; gap: 10px; margin: 4px 0 10px; padding: 10px 12px;
+  border-radius: var(--r-field); background: rgba(192,138,74,.10); border: 1px solid rgba(192,138,74,.28);
+  color: var(--text2); font: 400 12.5px/1.45 var(--font-ui);
+}
+.devices-recovered > svg { flex: none; color: var(--c-amber); margin-top: 2px; }
+.devices-recovered-text { flex: 1; min-width: 0; }
+.devices-recovered .copy { display: flex; flex: none; cursor: pointer; color: var(--muted); padding: 2px; }

@@ -420,3 +420,25 @@ describe("isNarrowing", () => {
     expect(isNarrowing(EMPTY_FILTER)).toBe(false);
   });
 });
+
+describe("device: search", () => {
+  const iphone = mkFlow({
+    process: "ShopApp",
+    device: { id: "lan:192.168.1.20", name: "iPhone", kind: "lan", detail: "192.168.1.20", app_from_ua: true },
+  });
+  const here = mkFlow({ process: "Google Chrome" });
+
+  it("matches the device's name or address, and alone any other device", () => {
+    expect(matchQuery(iphone, "device:iphone")).toBe(true);
+    expect(matchQuery(iphone, "device:192.168.1.20")).toBe(true);
+    expect(matchQuery(here, "device:iphone")).toBe(false);
+    expect(matchQuery(iphone, "device:")).toBe(true);
+    expect(matchQuery(here, "device:")).toBe(false);
+    expect(matchQuery(here, "device:this computer")).toBe(true);
+  });
+
+  it("free text finds a flow by its device too", () => {
+    expect(matchQuery(iphone, "iphone")).toBe(true);
+    expect(matchQuery(here, "iphone")).toBe(false);
+  });
+});

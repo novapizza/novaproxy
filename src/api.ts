@@ -27,6 +27,9 @@ import type { LanDevice } from "./bindings/LanDevice";
 import type { LanAccessState } from "./bindings/LanAccessState";
 import type { AndroidStatus } from "./bindings/AndroidStatus";
 import type { AndroidDevice } from "./bindings/AndroidDevice";
+import type { AndroidRoute } from "./bindings/AndroidRoute";
+import type { FlowDevice } from "./bindings/FlowDevice";
+import type { FlowDeviceKind } from "./bindings/FlowDeviceKind";
 import type { IosSimulator } from "./bindings/IosSimulator";
 
 /** Thin typed wrappers over the Tauri command surface. */
@@ -127,6 +130,8 @@ export const api = {
   androidUnroute: (serial: string) => invoke<void>("android_unroute", { serial }),
   /** Copy the certificate to the device's Downloads; returns where it went. */
   androidPushCert: (serial: string) => invoke<string>("android_push_cert", { serial }),
+  /** Clear the notice about devices put back after a crash. */
+  androidDismissRecovered: () => invoke<void>("android_dismiss_recovered"),
 
   /** Booted iOS Simulators (macOS only). */
   iosSimulators: () => invoke<IosSimulator[]>("ios_simulators"),
@@ -424,5 +429,8 @@ export type {
   LanAccessState,
   AndroidStatus,
   AndroidDevice,
+  AndroidRoute,
+  FlowDevice,
+  FlowDeviceKind,
   IosSimulator,
 };

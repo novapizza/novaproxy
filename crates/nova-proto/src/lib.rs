@@ -278,6 +278,21 @@ pub struct AndroidDevice {
     pub adb_state: String,
     /// The proxy currently set on it (`settings get global http_proxy`), if any.
     pub proxy: Option<String>,
+    /// `adb reverse` forwards the proxy's port to this computer. Lost when the
+    /// cable comes out or `adb` restarts, which leaves a device whose proxy
+    /// points here with no way to reach it.
+    #[serde(default)]
+    pub reverse: bool,
+}
+
+/// An Android device NovaProxy pointed at itself, and the port it used.
+/// Saved, so a launch after a crash can put the device's proxy back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/bindings/")]
+pub struct AndroidRoute {
+    pub serial: String,
+    pub name: String,
+    pub port: u16,
 }
 
 /// What `adb` gives NovaProxy to work with.
@@ -287,6 +302,10 @@ pub struct AndroidStatus {
     /// Path of the `adb` in use; `None` when none was found.
     pub adb: Option<String>,
     pub devices: Vec<AndroidDevice>,
+    /// Devices left pointing at NovaProxy when it last stopped without
+    /// quitting (a crash, a forced quit), whose proxy this launch put back.
+    #[serde(default)]
+    pub recovered: Vec<AndroidRoute>,
 }
 
 /// A booted iOS Simulator (macOS only).
@@ -378,6 +397,40 @@ pub struct Flow {
     /// what the server sent.
     #[serde(default)]
     pub alt_svc_h3_removed: bool,
+    /// The phone, emulator or other device the request came from, when it was
+    /// not this computer: one allowed in LAN mode, or an Android device routed
+    /// over `adb`. `None` for this computer's own apps.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub device: Option<FlowDevice>,
+}
+
+/// Where a request from another device came in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/bindings/")]
+#[serde(rename_all = "snake_case")]
+pub enum FlowDeviceKind {
+    /// A device on the local network, allowed in LAN mode.
+    Lan,
+    /// An Android emulator or USB phone routed over `adb reverse`.
+    Android,
+}
+
+/// The device a flow came from (see [`Flow::device`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/bindings/")]
+pub struct FlowDevice {
+    /// Stable within a session: `lan:<ip>` or `adb:<serial>` (`adb:*` when
+    /// several Android devices share the one `adb` connection).
+    pub id: String,
+    /// What the UI calls it, such as "iPhone" or "Pixel 7".
+    pub name: String,
+    pub kind: FlowDeviceKind,
+    /// The IP address for a LAN device; the serial for one Android device.
+    pub detail: Option<String>,
+    /// `Flow::process` was read from the `User-Agent` rather than from the
+    /// operating system, which cannot see the processes on another device.
+    pub app_from_ua: bool,
 }
 
 /// What changed an exchange after it left the client.

@@ -1,13 +1,13 @@
 import type { Flow } from "./api";
 import { matchesType, protoOf, statusClassOf, type Proto, type FlowType, type StatusClass } from "./classify";
-import { ALL_TRAFFIC, describeScope, matchScope, scopeFromJson, type Scope, type ScopeContext } from "./scope";
+import { ALL_TRAFFIC, describeScope, matchScope, scopeFromJson, THIS_COMPUTER, type Scope, type ScopeContext } from "./scope";
 import { FLOW_TYPES, PROTOS, STATUS_CLASSES } from "./classify";
 import { clauseActive, describeClause, matchClauses, type Clause } from "./builder";
 
 /**
  * Match a flow against the search query. Supports `method:`, `status:`,
- * `host:`, `app:` and `mcp:` prefixes; otherwise free-text over host/path/
- * method/status/process, plus the MCP method and tool when present.
+ * `host:`, `app:`, `device:` and `mcp:` prefixes; otherwise free-text over
+ * host/path/method/status/process/device, plus the MCP method and tool.
  */
 export function matchQuery(f: Flow, q: string): boolean {
   q = q.trim().toLowerCase();
@@ -16,6 +16,13 @@ export function matchQuery(f: Flow, q: string): boolean {
   if (q.startsWith("status:")) return String(f.status ?? "") === q.slice(7).trim();
   if (q.startsWith("host:")) return f.host.toLowerCase().includes(q.slice(5).trim());
   if (q.startsWith("app:")) return (f.process ?? "").toLowerCase().includes(q.slice(4).trim());
+  // `device:` alone means "from any other device"; with a term, its name, IP
+  // address or serial. This computer answers to its own name.
+  if (q.startsWith("device:")) {
+    const term = q.slice(7).trim();
+    if (!term) return !!f.device;
+    return deviceText(f).toLowerCase().includes(term);
+  }
   // `mcp:` with no term means "any MCP traffic"; with one, match the JSON-RPC
   // method or the tool being called.
   if (q.startsWith("mcp:")) {
@@ -24,9 +31,15 @@ export function matchQuery(f: Flow, q: string): boolean {
     return !term || mcpLabel(f).toLowerCase().includes(term);
   }
   const haystack = `${f.host} ${f.path} ${f.method} ${f.status ?? ""} ${f.process ?? ""} ${
-    f.mcp ? mcpLabel(f) : ""
-  }`;
+    f.device ? deviceText(f) : ""
+  } ${f.mcp ? mcpLabel(f) : ""}`;
   return haystack.toLowerCase().includes(q);
+}
+
+/** A flow's device as `device:` matches it: name plus IP address or serial. */
+function deviceText(f: Flow): string {
+  if (!f.device) return THIS_COMPUTER;
+  return f.device.detail ? `${f.device.name} ${f.device.detail}` : f.device.name;
 }
 
 /** `tools/call → read_file` for an MCP flow; empty for anything else. */
