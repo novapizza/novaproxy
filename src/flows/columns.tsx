@@ -206,6 +206,20 @@ function CommentCell({ flow }: { flow: Flow }) {
 function ClientCell({ flow }: { flow: Flow }) {
   const [, bump] = useState(0);
   useEffect(() => onIconsChanged(() => bump((n) => n + 1)), []);
+  // Another device: its name first, the app (read from the User-Agent) after.
+  // The icon lookup is this computer's apps, so it is skipped.
+  if (flow.device) {
+    const d = flow.device;
+    const where = d.kind === "lan" ? `on the network${d.detail ? `, ${d.detail}` : ""}` : "over adb";
+    const app = flow.process ? ` · ${flow.process}${d.app_from_ua ? " (from User-Agent)" : ""}` : "";
+    return (
+      <span className="client-device" title={`${d.name}, ${where}${app}`}>
+        <Icon name="smartphone" size={13} />
+        <span className="t">{d.name}</span>
+        {flow.process && <span className="client-app"> · {flow.process}</span>}
+      </span>
+    );
+  }
   const icon = flow.internal ? null : appIcon(flow.process);
   return (
     <>

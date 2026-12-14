@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Flow, Header } from "../api";
-import { parseCookies, parseQuery, rawHttp, summaryOf } from "./parts";
+import { deviceSummary, parseCookies, parseQuery, rawHttp, summaryOf } from "./parts";
 
 function mkFlow(over: Partial<Flow> = {}): Flow {
   return {
@@ -110,5 +110,26 @@ describe("summaryOf", () => {
   it("says a response is in flight rather than printing an empty status", () => {
     const rows = summaryOf(mkFlow({ status: null, error: null }), "response");
     expect(rows.find((r) => r.k === "Status")?.v).toBe("in flight");
+  });
+});
+
+describe("deviceSummary", () => {
+  it("names the device, how it connected and its address", () => {
+    expect(deviceSummary(mkFlow())).toBe("This computer");
+    expect(
+      deviceSummary(mkFlow({ device: { id: "adb:0A28", name: "Pixel 7", kind: "android", detail: "0A28", app_from_ua: true } })),
+    ).toBe("Pixel 7 · over adb · 0A28");
+    expect(
+      deviceSummary(mkFlow({ device: { id: "lan:10.0.0.5", name: "iPhone", kind: "lan", detail: "10.0.0.5", app_from_ua: false } })),
+    ).toBe("iPhone · on the network · 10.0.0.5");
+  });
+
+  it("says when the app came from the User-Agent", () => {
+    const rows = summaryOf(
+      mkFlow({ process: "ShopApp", device: { id: "lan:10.0.0.5", name: "iPhone", kind: "lan", detail: "10.0.0.5", app_from_ua: true } }),
+      "request",
+    );
+    expect(rows.find((r) => r.k === "App")?.v).toBe("ShopApp · from the User-Agent");
+    expect(rows.find((r) => r.k === "Device")?.v).toBe("iPhone · on the network · 10.0.0.5");
   });
 });

@@ -1353,6 +1353,7 @@ pub(crate) fn ensure_engine(state: &AppState, port: Option<u16>) -> Result<Socke
     };
     let addr = loopback(handle.addr);
     *state.engine.lock().unwrap() = Some(handle);
+    crate::devices::follow_port(&state.android, addr.port());
     Ok(addr)
 }
 

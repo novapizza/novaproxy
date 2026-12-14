@@ -3,6 +3,7 @@ import { api, type AndroidDevice, type AndroidStatus, type IosSimulator, type La
 import { formatAgo } from "./format";
 import type { ShowToast } from "./filter";
 import { isMac } from "./shortcuts";
+import { Icon } from "./icons";
 
 /** How often the device list refreshes while this tab is open. */
 const POLL_MS = 2000;
@@ -19,6 +20,21 @@ export function lanDeviceTag(d: LanDevice): { text: string; kind: "ok" | "warn" 
 /** Whether an Android device's proxy setting points at NovaProxy over adb. */
 export function routedHere(d: AndroidDevice, port: number): boolean {
   return d.proxy === `127.0.0.1:${port}`;
+}
+
+/**
+ * The tag on an Android device row. Routed here but no longer forwarded
+ * (the cable came out, adb restarted) is the state that leaves a phone with no
+ * internet, so it gets its own warning.
+ */
+export function androidTag(d: AndroidDevice, port: number): { text: string; kind: "ok" | "warn" | "muted" } {
+  if (d.adb_state !== "device") return { text: d.adb_state, kind: "warn" };
+  if (routedHere(d, port)) {
+    return d.reverse
+      ? { text: `Through NovaProxy · 127.0.0.1:${port}`, kind: "ok" }
+      : { text: "Forwarding lost", kind: "warn" };
+  }
+  return d.proxy ? { text: `Proxy ${d.proxy}`, kind: "muted" } : { text: "Direct", kind: "muted" };
 }
 
 /** The setup page's address on `ip`: what the QR code holds. */
@@ -244,6 +260,36 @@ function AndroidCard({ port, showToast }: { port: number; showToast: ShowToast }
             <code>ANDROID_HOME</code>, then Refresh.
           </p>
         )}
+        {status && status.recovered.length > 0 && (
+          <div className="devices-recovered">
+            <Icon name="triangle-alert" size={14} />
+            <div className="devices-recovered-text">
+              NovaProxy stopped unexpectedly last time while{" "}
+              {status.recovered.map((r) => r.name).join(", ")}{" "}
+              {status.recovered.length === 1 ? "was" : "were"} still pointed at it. Their proxy is set back to
+              none, so they have internet again.
+            </div>
+            {status.recovered.length === 1 && (
+              <div
+                className="btn-neutral"
+                onClick={() => {
+                  const r = status.recovered[0];
+                  act(r.serial, () => api.androidDismissRecovered().then(() => api.androidRoute(r.serial)), `${r.name} goes through NovaProxy again`);
+                }}
+              >
+                Route again
+              </div>
+            )}
+            <span
+              className="copy"
+              role="button"
+              aria-label="Dismiss"
+              onClick={() => api.androidDismissRecovered().then(load, (e) => showToast(String(e), { kind: "error" }))}
+            >
+              <Icon name="x" size={12} />
+            </span>
+          </div>
+        )}
         {status?.adb && status.devices.length === 0 && (
           <p className="page-sub">No device. Start an emulator, or connect a phone with USB debugging on, then Refresh.</p>
         )}
@@ -252,19 +298,20 @@ function AndroidCard({ port, showToast }: { port: number; showToast: ShowToast }
             {status.devices.map((d) => {
               const ready = d.adb_state === "device";
               const here = routedHere(d, port);
+              const lost = here && !d.reverse;
+              const tag = androidTag(d, port);
               const working = busy === d.serial;
               return (
                 <div key={d.serial} className="devices-row">
                   <div className="devices-main">
                     <div className="devices-name">
                       {d.name}
-                      <span className={`devices-tag ${here ? "ok" : ready ? "muted" : "warn"}`}>
-                        {here ? "Through NovaProxy" : ready ? (d.proxy ? `Proxy ${d.proxy}` : "Direct") : d.adb_state}
-                      </span>
+                      <span className={`devices-tag ${tag.kind}`}>{tag.text}</span>
                     </div>
                     <div className="devices-meta">
                       {d.emulator ? "Emulator" : "USB"} · {d.serial}
                       {d.adb_state === "unauthorized" && " · accept the debugging prompt on the phone"}
+                      {lost && " · the device has no internet until you click Reconnect or Stop"}
                     </div>
                   </div>
                   {ready && (
@@ -277,6 +324,11 @@ function AndroidCard({ port, showToast }: { port: number; showToast: ShowToast }
                       >
                         Copy certificate
                       </div>
+                      {lost && (
+                        <div className="btn-primary" onClick={() => !working && act(d.serial, () => api.androidRoute(d.serial), `${d.name} goes through NovaProxy again`)}>
+                          {working ? "Working…" : "Reconnect"}
+                        </div>
+                      )}
                       {here ? (
                         <div className="btn-neutral" onClick={() => !working && act(d.serial, () => api.androidUnroute(d.serial), `${d.name} connects directly again`)}>
                           Stop
@@ -294,9 +346,9 @@ function AndroidCard({ port, showToast }: { port: number; showToast: ShowToast }
           </div>
         )}
         <p className="page-sub" style={{ marginTop: 10 }}>
-          Quitting NovaProxy puts the device&apos;s proxy back. If NovaProxy crashes, or the cable comes out, the
-          device has no internet until you click Stop or run{" "}
-          <code>adb shell settings put global http_proxy :0</code>.
+          Quitting NovaProxy puts the device&apos;s proxy back, and so does the next launch if NovaProxy crashes.
+          If the cable comes out, the device has no internet until you reconnect it and click Reconnect or Stop, or
+          run <code>adb shell settings put global http_proxy :0</code>.
         </p>
       </div>
     </>

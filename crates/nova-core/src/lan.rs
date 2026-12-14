@@ -144,6 +144,11 @@ impl LanAccess {
         self.devices.lock().unwrap().get(&ip).map(|d| d.state)
     }
 
+    /// The name a device on the network goes by, if it has been seen.
+    pub fn name_of(&self, ip: IpAddr) -> Option<String> {
+        self.devices.lock().unwrap().get(&ip.to_canonical()).map(|d| d.name.clone())
+    }
+
     /// Allow or block a device the proxy has seen. `false` when it has not
     /// (LAN mode was turned off since, say).
     pub fn set_state(&self, ip: IpAddr, state: LanAccessState) -> bool {

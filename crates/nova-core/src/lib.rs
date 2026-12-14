@@ -19,6 +19,7 @@ pub mod redact;
 pub mod rules;
 pub mod scripting;
 pub mod setup;
+pub mod source;
 pub mod timing;
 pub mod tlsscope;
 pub mod trust;
@@ -94,6 +95,9 @@ pub struct EngineHooks {
     /// need the proxy restarted, and the list survives the restart that moves
     /// the listener onto the network.
     pub lan: Arc<lan::LanAccess>,
+    /// Android devices routed over `adb`, so their requests are named after
+    /// the device rather than the `adb` server (see `source`). Owned by the app.
+    pub adb: Arc<source::AdbRoutes>,
     /// How often each rule acted (also what enforces a rule's `times`). Owned
     /// by the app so counts survive a proxy restart and the UI can reset them.
     pub hits: Arc<RuleHits>,
@@ -120,6 +124,7 @@ impl EngineHooks {
             tls_failures: Arc::new(TlsFailures::new()),
             routing: Arc::new(RwLock::new(Routing::default())),
             lan: Arc::new(lan::LanAccess::new()),
+            adb: Arc::new(source::AdbRoutes::new()),
             hits: Arc::new(RuleHits::default()),
             fault: Arc::new(RwLock::new(FaultSettings::default())),
         }

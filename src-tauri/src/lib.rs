@@ -291,6 +291,9 @@ pub fn run() {
                 Err(e) => tracing::error!("failed to initialize root CA: {e}"),
             }
 
+            // Android devices a crash left pointing at a proxy that is gone.
+            devices::recover_android(&st.android);
+
             // Load persisted rules.
             if let Ok(text) = std::fs::read_to_string(st.rules_path()) {
                 if let Ok(rules) = serde_json::from_str(&text) {
@@ -421,6 +424,7 @@ pub fn run() {
             devices::android_route,
             devices::android_unroute,
             devices::android_push_cert,
+            devices::android_dismiss_recovered,
             devices::ios_simulators,
             devices::ios_simulator_install_cert,
             launch::launch_app,

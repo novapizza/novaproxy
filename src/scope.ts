@@ -1,4 +1,4 @@
-import type { Flow } from "./api";
+import type { Flow, FlowDeviceKind } from "./api";
 
 /**
  * The sidebar tree: which slice of the capture the table is looking at.
@@ -20,6 +20,11 @@ export type Scope =
   /** Exact `Flow.process`. `""` is the bucket for flows with no attribution. */
   | { kind: "app"; name: string }
   | { kind: "host"; host: string }
+  /**
+   * The flows from one device: `Flow.device.id`, or `""` for this computer.
+   * `name` is only for saying which device it is.
+   */
+  | { kind: "device"; id: string; name: string }
   /** One host and a path prefix, e.g. `/v3/shoots`. Matches the prefix or below it. */
   | { kind: "path"; host: string; prefix: string }
   /**
@@ -56,6 +61,8 @@ export function matchScope(f: Flow, scope: Scope, ctx: ScopeContext = {}): boole
       return (f.process ?? "") === scope.name;
     case "host":
       return f.host === scope.host;
+    case "device":
+      return deviceIdOf(f) === scope.id;
     case "path":
       return f.host === scope.host && isUnder(f.path, scope.prefix);
     case "set":
@@ -67,6 +74,14 @@ export function matchScope(f: Flow, scope: Scope, ctx: ScopeContext = {}): boole
       return scope.flowIds.has(f.id);
   }
 }
+
+/** Which device a flow came from: its `device.id`, or `""` for this computer. */
+export function deviceIdOf(f: Flow): string {
+  return f.device?.id ?? "";
+}
+
+/** What this computer is called among the devices. */
+export const THIS_COMPUTER = "This computer";
 
 /** True when `path` is the prefix itself or a descendant of it — never a sibling. */
 function isUnder(path: string, prefix: string): boolean {
@@ -85,6 +100,7 @@ export function scopeKey(scope: Scope): string {
     case "pinned": return "pinned";
     case "app": return `app:${scope.name}`;
     case "host": return `host:${scope.host}`;
+    case "device": return `device:${scope.id}`;
     case "path": return `path:${scope.host}${scope.prefix}`;
     // Sorted, so picking Chrome then Slack is the same selection as the reverse.
     case "set": return `set:${[...scope.apps].sort().join("\u0000")}|${[...scope.hosts].sort().join("\u0000")}`;
@@ -124,6 +140,7 @@ export function describeScope(scope: Scope): string {
     case "pinned": return "pinned";
     case "app": return scope.name || "unknown app";
     case "host": return scope.host;
+    case "device": return scope.name || THIS_COMPUTER;
     case "path": return `${scope.host}${scope.prefix}`;
     case "set":
       return [scope.apps.map((a) => a || "unknown app").join(", "), scope.hosts.join(", ")]
@@ -150,6 +167,7 @@ export function scopeFromJson(raw: unknown): Scope | null {
     case "pinned": return { kind: "pinned" };
     case "app": return str(j.name) ? { kind: "app", name: j.name } : null;
     case "host": return str(j.host) ? { kind: "host", host: j.host } : null;
+    case "device": return str(j.id) && str(j.name) ? { kind: "device", id: j.id, name: j.name } : null;
     case "path":
       return str(j.host) && str(j.prefix) ? { kind: "path", host: j.host, prefix: j.prefix } : null;
     case "set": return scopeOf(strs(j.apps), strs(j.hosts));
@@ -165,6 +183,17 @@ export interface AppNode {
   count: number;
   /** Hosts this app talked to, by descending count. */
   hosts: { host: string; count: number }[];
+}
+
+export interface DeviceNode {
+  /** `Flow.device.id`, or `""` for this computer. */
+  id: string;
+  name: string;
+  /** `null` for this computer. */
+  kind: FlowDeviceKind | null;
+  /** IP address or serial, when there is one. */
+  detail: string | null;
+  count: number;
 }
 
 export interface PathNode {
@@ -185,6 +214,11 @@ export interface HostNode {
 }
 
 export interface ScopeTree {
+  /**
+   * Where the flows came from, this computer first. Empty while everything
+   * came from this computer: one row that always says so is noise.
+   */
+  devices: DeviceNode[];
   apps: AppNode[];
   domains: HostNode[];
   /** Flows counted into the tree. */
@@ -212,8 +246,25 @@ export const MAX_PATH_DEPTH = 2;
 export function buildScopeTree(flows: Flow[]): ScopeTree {
   const apps = new Map<string, { count: number; hosts: Map<string, number> }>();
   const hosts = new Map<string, { count: number; tls: boolean; kids: Map<string, PathAcc> }>();
+  const devices = new Map<string, DeviceNode>();
 
   for (const f of flows) {
+    const id = deviceIdOf(f);
+    const d = devices.get(id);
+    if (d) {
+      d.count++;
+      // A LAN device's name improves as it sends more (see `lan.rs`).
+      if (f.device) d.name = f.device.name;
+    } else {
+      devices.set(id, {
+        id,
+        name: f.device?.name ?? THIS_COMPUTER,
+        kind: f.device?.kind ?? null,
+        detail: f.device?.detail ?? null,
+        count: 1,
+      });
+    }
+
     const app = f.process ?? "";
     let a = apps.get(app);
     if (!a) apps.set(app, (a = { count: 0, hosts: new Map() }));
@@ -227,8 +278,10 @@ export function buildScopeTree(flows: Flow[]): ScopeTree {
     addPath(h.kids, segmentsOf(f.path), 0);
   }
 
+  const onlyHere = devices.size === 0 || (devices.size === 1 && devices.has(""));
   return {
     total: flows.length,
+    devices: onlyHere ? [] : [...devices.values()].sort(byDeviceOrder),
     apps: [...apps.entries()]
       .map(([name, v]) => ({
         name,
@@ -283,6 +336,12 @@ function freeze(kids: Map<string, PathAcc>): PathNode[] {
  */
 function byAppOrder(a: AppNode, b: AppNode): number {
   if ((a.name === "") !== (b.name === "")) return a.name === "" ? 1 : -1;
+  return b.count - a.count || a.name.localeCompare(b.name);
+}
+
+/** This computer first, then busiest first. */
+function byDeviceOrder(a: DeviceNode, b: DeviceNode): number {
+  if ((a.id === "") !== (b.id === "")) return a.id === "" ? -1 : 1;
   return b.count - a.count || a.name.localeCompare(b.name);
 }
 

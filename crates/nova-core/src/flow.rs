@@ -99,6 +99,8 @@ pub struct Shared {
     pub routing: Arc<RwLock<nova_proto::Routing>>,
     /// Which devices on the network may use the proxy (see `lan`).
     pub lan: Arc<crate::lan::LanAccess>,
+    /// Android devices routed over `adb` (see `source`).
+    pub adb: Arc<crate::source::AdbRoutes>,
     /// The device setup page's content; `None` serves no page (tests).
     pub setup: Option<crate::setup::SetupInfo>,
     /// Per-rule action counts (see [`crate::EngineHooks::hits`]).
@@ -127,6 +129,7 @@ impl Shared {
             tls_failures: hooks.tls_failures,
             routing: hooks.routing,
             lan: hooks.lan,
+            adb: hooks.adb,
             setup: None,
             hits: hooks.hits,
             fault: hooks.fault,
@@ -337,6 +340,7 @@ pub fn new_flow(
         internal: false,
         edits: Edits::default(),
         alt_svc_h3_removed: false,
+        device: None,
     }
 }
 

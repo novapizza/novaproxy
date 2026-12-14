@@ -1254,6 +1254,11 @@ input, textarea, select { font-family: inherit; }
 .tree-row .appicon { width: 16px; height: 16px; flex: none; border-radius: 4px; }
 .tree-row .app-glyph { display: flex; flex: none; color: var(--faint); }
 .ft-row .c-client .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ft-row .c-client .client-device { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.ft-row .c-client .client-device svg { color: var(--c-green-deep); }
+.ft-row .c-client .client-device .t { flex: none; max-width: 70%; }
+.ft-row .c-client .client-app { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.tree-row .tree-sub { font: 400 11px var(--font-mono); color: var(--faint); }
 
 .ft-row .c-method, .ft-row .c-status { overflow: visible; }
 .ft-row .c-edited { display: flex; align-items: center; gap: 3px; }
@@ -1997,3 +2002,13 @@ input, textarea, select { font-family: inherit; }
 html.app-background *,
 html.app-background *::before,
 html.app-background *::after { animation-play-state: paused !important; }
+
+/* Settings › Devices: Android devices put back after a crash. */
+.devices-recovered {
+  display: flex; align-items: flex-start; gap: 10px; margin: 4px 0 10px; padding: 10px 12px;
+  border-radius: var(--r-field); background: rgba(192,138,74,.10); border: 1px solid rgba(192,138,74,.28);
+  color: var(--text2); font: 400 12.5px/1.45 var(--font-ui);
+}
+.devices-recovered > svg { flex: none; color: var(--c-amber); margin-top: 2px; }
+.devices-recovered-text { flex: 1; min-width: 0; }
+.devices-recovered .copy { display: flex; flex: none; cursor: pointer; color: var(--muted); padding: 2px; }

@@ -66,15 +66,42 @@ pub struct NovaHandler {
     /// FIFO correlation needs. Each entry carries the response-phase fault
     /// (PassCut / CutBody / Delay) a rule attached to that request, if any.
     pending: VecDeque<(String, Option<Fault>)>,
-    /// The app behind the CONNECT this handler is serving, resolved while the
+    /// The client behind the CONNECT this handler is serving, as `(key,
+    /// label)` (see [`crate::source::client_of`]), resolved while the
     /// connection is still open: a failed handshake is reported after the
     /// client has hung up, when its port no longer leads to a process.
-    connect_process: Option<String>,
+    connect_client: Option<(String, String)>,
 }
 
 impl NovaHandler {
     pub fn new(shared: Arc<Shared>) -> Self {
-        Self { shared, pending: VecDeque::new(), connect_process: None }
+        Self { shared, pending: VecDeque::new(), connect_client: None }
+    }
+
+    /// Name where `flow` came from: the app on this computer, or the device
+    /// on the network or over `adb`, with the app read from `user_agent`
+    /// (see `source`).
+    fn attribute(&self, flow: &mut nova_proto::Flow, client: std::net::SocketAddr, user_agent: Option<&str>) {
+        let proc_info = crate::procinfo::global().resolve(&client.to_string());
+        let process = proc_info.as_ref().map(|p| p.name.as_str());
+        match crate::source::device_for(&self.shared.lan, &self.shared.adb, client.ip(), process) {
+            None => {
+                if let Some(p) = proc_info {
+                    flow.pid = Some(p.pid);
+                    flow.process = Some(p.name);
+                }
+            }
+            Some(mut device) => {
+                flow.process = user_agent.and_then(crate::source::app_from_user_agent);
+                device.app_from_ua = flow.process.is_some();
+                flow.device = Some(device);
+            }
+        }
+    }
+
+    /// The client automatic passthrough tells this flow's handshake apart by.
+    fn client_of(flow: &nova_proto::Flow) -> Option<(String, String)> {
+        crate::source::client_of(flow.device.as_ref(), flow.process.as_deref())
     }
 
     /// Answer a request here instead of forwarding it: the setup page, or a
@@ -163,10 +190,7 @@ impl NovaHandler {
             format!("{:?}", req.version()),
             collect_headers(req.headers()),
         );
-        if let Some(p) = crate::procinfo::global().resolve(&ctx.client_addr.to_string()) {
-            flow.pid = Some(p.pid);
-            flow.process = Some(p.name);
-        }
+        self.attribute(&mut flow, ctx.client_addr, header_value(req.headers(), "user-agent").as_deref());
         flow.edits.rule = true;
         flow.edits.fault = Some(fault.mode);
         RequestOrResponse::Response(self.canned(flow, &fault, false))
@@ -358,14 +382,14 @@ impl HttpHandler for NovaHandler {
                 target_port,
                 self.shared.internal_port.load(Ordering::Relaxed),
             );
-        if let Some(p) = crate::procinfo::global().resolve(&ctx.client_addr.to_string()) {
-            flow.pid = Some(p.pid);
-            flow.process = Some(p.name);
-        }
-        // A decrypted HTTPS request means its app accepted our certificate:
+        let user_agent =
+            flow.request_headers.iter().find(|h| h.name.eq_ignore_ascii_case("user-agent")).map(|h| h.value.clone());
+        self.attribute(&mut flow, ctx.client_addr, user_agent.as_deref());
+        // A decrypted HTTPS request means its client accepted our certificate:
         // the evidence automatic passthrough needs (see `passthrough`).
         if flow.scheme == "https" {
-            self.shared.tls_failures.record_success(flow.process.as_deref().or(self.connect_process.as_deref()));
+            let client = Self::client_of(&flow).or_else(|| self.connect_client.clone());
+            self.shared.tls_failures.record_success(client.as_ref().map(|(key, _)| key.as_str()));
         }
 
         // A fault that acts on the response forwards like any request and is
@@ -674,7 +698,10 @@ impl HttpHandler for NovaHandler {
         let scope = self.shared.tls_scope.read().unwrap().clone();
         let learned = scope.auto_passthrough && self.shared.tls_failures.is_learned(&host);
         if should_intercept_host(&scope, &host) && !learned {
-            self.connect_process = crate::procinfo::global().resolve(&ctx.client_addr.to_string()).map(|p| p.name);
+            let proc_info = crate::procinfo::global().resolve(&ctx.client_addr.to_string());
+            let process = proc_info.as_ref().map(|p| p.name.as_str());
+            let device = crate::source::device_for(&self.shared.lan, &self.shared.adb, ctx.client_addr.ip(), process);
+            self.connect_client = crate::source::client_of(device.as_ref(), process);
             return true;
         }
 
@@ -697,10 +724,7 @@ impl HttpHandler for NovaHandler {
         );
         flow.tunneled = true;
         flow.state = FlowState::Completed;
-        if let Some(p) = crate::procinfo::global().resolve(&ctx.client_addr.to_string()) {
-            flow.pid = Some(p.pid);
-            flow.process = Some(p.name);
-        }
+        self.attribute(&mut flow, ctx.client_addr, header_value(req.headers(), "user-agent").as_deref());
         self.shared.insert(flow);
         false
     }
@@ -723,7 +747,7 @@ impl HttpHandler for NovaHandler {
         self.shared.tls_failures.record_failure(
             authority.host(),
             authority.port_u16().unwrap_or(443),
-            self.connect_process.as_deref(),
+            self.connect_client.as_ref().map(|(key, label)| (key.as_str(), label.as_str())),
             err,
             learn,
         );
@@ -1690,6 +1714,35 @@ mod gate_tests {
         let h = handler();
         assert!(h.gate(ip(HERE), &get("http://example.com/")).is_none());
         assert!(h.gate(ip(HERE), &connect("example.com:443")).is_none());
+    }
+
+    #[test]
+    fn a_lan_request_is_named_after_its_device_and_app() {
+        let h = handler();
+        h.shared.lan.set_enabled(true);
+        h.shared.lan.check(ip(PHONE), Some("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"));
+        h.shared.lan.set_state(ip(PHONE), LanAccessState::Allowed);
+        let mut flow = crate::flow::new_flow(
+            "f1".into(),
+            1,
+            "GET".into(),
+            "https".into(),
+            "api.shop.dev".into(),
+            "/".into(),
+            "https://api.shop.dev/".into(),
+            format!("{PHONE}:51000"),
+            "HTTP/1.1".into(),
+            Vec::new(),
+        );
+        let peer = std::net::SocketAddr::new(ip(PHONE), 51000);
+        h.attribute(&mut flow, peer, Some("ShopApp/1.2 CFNetwork/1410.0.3 Darwin/22.6.0"));
+        let device = flow.device.clone().unwrap();
+        assert_eq!(device.name, "iPhone");
+        assert_eq!(device.id, format!("lan:{PHONE}"));
+        assert!(device.app_from_ua);
+        assert_eq!(flow.process.as_deref(), Some("ShopApp"));
+        assert_eq!(flow.pid, None);
+        assert_eq!(NovaHandler::client_of(&flow), Some((format!("lan:{PHONE}"), format!("iPhone · {PHONE}"))));
     }
 
     #[test]

@@ -10,6 +10,7 @@ import {
   picksOf,
   sameScope,
   type AppNode,
+  type DeviceNode,
   type SavedScope,
   type HostNode,
   type PathNode,
@@ -55,7 +56,7 @@ export function ScopeTree({
   // The picker opens on the current scope, or on one saved filter to edit it.
   const [picking, setPicking] = useState<{ editing?: SavedScope } | null>(null);
   const [managing, setManaging] = useState(false);
-  const [allVia, setAllVia] = useState<"apps" | "domains">("apps");
+  const [allVia, setAllVia] = useState<"devices" | "apps" | "domains">("apps");
   // How many apps and domains the active pick holds, for the filter button.
   const pickCount = scope.kind === "set" ? picksOf(scope).apps.length + picksOf(scope).hosts.length : 0;
 
@@ -81,6 +82,10 @@ export function ScopeTree({
   const apps = useMemo(
     () => (q ? tree.apps.filter((a) => appLabel(a).toLowerCase().includes(q)) : tree.apps),
     [tree.apps, q],
+  );
+  const devices = useMemo(
+    () => (q ? tree.devices.filter((d) => deviceLabel(d).toLowerCase().includes(q)) : tree.devices),
+    [tree.devices, q],
   );
   const domains = useMemo(
     () => (q ? tree.domains.filter((d) => d.host.toLowerCase().includes(q)) : tree.domains),
@@ -136,6 +141,41 @@ export function ScopeTree({
                 <span className="t">{sv.label}</span>
               </div>
             ))}
+          </>
+        )}
+
+        {/* Only once something came from another device: phones over LAN
+            mode or adb. A section that always says "this computer" is noise. */}
+        {tree.devices.length > 0 && (
+          <>
+            <TreeHead
+              icon="monitor-smartphone"
+              label="Devices"
+              count={tree.devices.length}
+              on={scope.kind === "all" && allVia === "devices"}
+              onClick={() => {
+                setAllVia("devices");
+                setScope(ALL_TRAFFIC);
+              }}
+            />
+            {devices.map((d) => (
+              <div
+                key={d.id}
+                className={`tree-row indent ${scope.kind === "device" && scope.id === d.id ? "on" : ""}`}
+                title={deviceTitle(d)}
+                onClick={() => pick({ kind: "device", id: d.id, name: d.name })}
+              >
+                <span className="twist hidden" />
+                <Icon name={deviceIcon(d)} size={14} />
+                <span className="t">
+                  {d.name}
+                  {d.kind === "lan" && d.detail && <span className="tree-sub"> {lastOctet(d.detail)}</span>}
+                  {d.kind === "android" && <span className="tree-sub"> · adb</span>}
+                </span>
+                <span className="n">{d.count}</span>
+              </div>
+            ))}
+            {devices.length === 0 && <div className="tree-none">no match</div>}
           </>
         )}
 
@@ -269,7 +309,7 @@ function TreeHead({
   on,
   onClick,
 }: {
-  icon: "app-window" | "globe";
+  icon: "app-window" | "globe" | "monitor-smartphone";
   label: string;
   count: number;
   on: boolean;
@@ -459,4 +499,25 @@ function PathRow({
       ))}
     </>
   );
+}
+
+/** A device row's name, as the tree filter matches it. */
+function deviceLabel(d: DeviceNode): string {
+  return d.detail ? `${d.name} ${d.detail}` : d.name;
+}
+
+/** `.20` for `192.168.1.20`: enough to tell two iPhones apart in a narrow tree. */
+export function lastOctet(ip: string): string {
+  const dot = ip.lastIndexOf(".");
+  return dot === -1 ? ip : ip.slice(dot);
+}
+
+function deviceIcon(d: DeviceNode): "laptop" | "smartphone" {
+  return d.kind === null ? "laptop" : "smartphone";
+}
+
+function deviceTitle(d: DeviceNode): string {
+  if (d.kind === "lan") return `${d.name} on the network${d.detail ? ` (${d.detail})` : ""}`;
+  if (d.kind === "android") return `${d.name} over adb${d.detail ? ` (${d.detail})` : ""}`;
+  return "Apps on this computer";
 }
