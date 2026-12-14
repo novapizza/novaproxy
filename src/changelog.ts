@@ -19,6 +19,19 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "0.12.0",
+    date: "2026-12-14",
+    added: [
+      "Fault rules (Rules): make matching requests fail the way a bad network or gateway would — no response, a timeout, a 403 or 407, a cut-off body, a slow answer — to test how an app copes. Group them into scenarios you switch on together, see how often each one fired, and import or export them as JSON. They only act on the hosts you list under Fault hosts.",
+      "Every request shows the device it came from: this computer, a phone or tablet on your network, or an Android device over adb. The sidebar has a Devices section, and search understands device:.",
+    ],
+    improved: [
+      "Settings is wider, with its pages listed down the left. Getting started shows what is still to do; Capture gathers the system proxy, the helper and apps that ignore the proxy; both \"hide credentials\" switches sit together under Flows and privacy.",
+      "Network conditions (latency, bandwidth) moved to the Rules page, next to Fault rules.",
+      "Android: the proxy route is restored if NovaProxy closed unexpectedly, and follows a port change.",
+    ],
+  },
+  {
     version: "0.11.0",
     date: "2026-12-14",
     added: [
