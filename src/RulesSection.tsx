@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { api, type Rule, type RuleHit } from "./api";
+import { api, type NetworkConditions, type Rule, type RuleHit } from "./api";
 import type { Fault } from "./bindings/Fault";
 import type { FaultMode } from "./bindings/FaultMode";
 import type { RuleKind } from "./bindings/RuleKind";
@@ -43,10 +43,15 @@ function intOrNull(v: string, max?: number): number | null {
 export function RulesSection({
   rules,
   saveRules,
+  net,
+  setNet,
   showToast,
 }: {
   rules: Rule[];
   saveRules: (r: Rule[]) => void;
+  /** Throttling: slows every request, so it sits with the Fault rules it is tested alongside. */
+  net: NetworkConditions;
+  setNet: (n: NetworkConditions) => void;
   showToast: ShowToast;
 }) {
   const [hits, setHits] = useState<Record<string, number>>({});
@@ -208,6 +213,48 @@ export function RulesSection({
             onBlur={saveHosts}
             onKeyDown={(e) => e.key === "Enter" && saveHosts()}
           />
+        </div>
+
+        <div className="fault-hosts net-conditions">
+          <div className="fh-head">
+            <Icon name="turtle" size={15} />
+            <span className="fh-title">Network conditions</span>
+            <span
+              className={`switch sm ${net.enabled ? "on" : ""}`}
+              role="switch"
+              aria-checked={net.enabled}
+              aria-label="Throttle every request"
+              onClick={() => setNet({ ...net, enabled: !net.enabled })}
+            >
+              <span className="knob" />
+            </span>
+          </div>
+          <p className="fh-sub">
+            Slow every request down, on every host, to see how an app behaves on a poor connection.
+            {net.enabled ? " Throttling is on." : " Throttling is off."}
+          </p>
+          <div className="net-grid">
+            <label className="net-field">
+              <span className="k">Latency (ms)</span>
+              <input
+                className="rule-input"
+                type="number"
+                min={0}
+                value={net.latency_ms}
+                onChange={(e) => setNet({ ...net, latency_ms: Math.max(0, +e.target.value || 0) })}
+              />
+            </label>
+            <label className="net-field">
+              <span className="k">Downlink (kbps, 0 = ∞)</span>
+              <input
+                className="rule-input"
+                type="number"
+                min={0}
+                value={net.down_kbps}
+                onChange={(e) => setNet({ ...net, down_kbps: Math.max(0, +e.target.value || 0) })}
+              />
+            </label>
+          </div>
         </div>
 
         {rules.length >= FILTER_FROM && (

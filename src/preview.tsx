@@ -182,10 +182,11 @@ function RulesHarness() {
     { ...newRule("c", "LH-54530 · A3 submit"), kind: "Fault", name: "verify: slow", method: "GET", pattern: "https://api.dev.example.com/tasks/*", fault: { ...defaultFault("HoldStatus"), delay_ms: 30000, status: 504 } },
     { ...newRule("d", "LH-54530 · A6 WAF"), enabled: false, kind: "Fault", name: "WAF block", pattern: "https://api.dev.example.com/*", fault: defaultFault("Waf403") },
   ]);
+  const [net, setNet] = useState({ enabled: false, latency_ms: 300, down_kbps: 0 });
   return (
     <div className="nova" style={{ height: "auto", overflow: "auto" }}>
       <FaultBar count={activeFaults(rules)} onOpen={() => {}} onAllOff={() => setRules(rules.map((r) => (r.kind === "Fault" ? { ...r, enabled: false } : r)))} />
-      <RulesSection rules={rules} saveRules={setRules} showToast={(t) => console.log("toast:", t)} />
+      <RulesSection rules={rules} saveRules={setRules} net={net} setNet={setNet} showToast={(t) => console.log("toast:", t)} />
     </div>
   );
 }
